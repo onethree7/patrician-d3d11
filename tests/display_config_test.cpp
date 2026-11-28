@@ -43,7 +43,7 @@ int main() {
         "[display]\nwidth=1920\nheight=1080\nmax_fps=\n", "[display]\nwidth=1920\nheight=1080\nshow_fps=yes\n",
         "[display]\nwidth=1920\nheight=1080\nshow_fps=1\nshow_fps=0\n", "[display]\nwidth=1920\nheight=1080\nmax_fps=60\nmax_fps=60\n",
         "[display]\nwidth=1920\nheight=1080\nvsync=2\n", "[display]\nwidth=1920\nheight=1080\nvsync=\n",
-        "[display]\nwidth=1920\nheight=1080\nvsync=0\nvsync=0\n"}) {
+        "[display]\nwidth=1920\nheight=1080\nvsync=0\nvsync=0\n", "[display]\nwidth=1920\nheight=1080\nexact_blend=on\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 3;
     }
     if (config.max_fps || config.show_fps || !config.vsync) return 22;
@@ -58,6 +58,9 @@ int main() {
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.vsync) return 28;
     if (!write("[display]\nwidth=1920\nheight=1080\nshow_fps=1\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.show_fps) return 25;
+    if (!config.exact_blend) return 28;
+    if (!write("[display]\nwidth=1920\nheight=1080\nexact_blend=0\n") ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.exact_blend) return 29;
     for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 3>{{
         {"[display]\nwidth=1920\nheight=1080\nmax_fps=0\n", 0u},
         {"[display]\nwidth=1920\nheight=1080\nmax_fps=144\n", 144u},

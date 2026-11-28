@@ -11,6 +11,8 @@ namespace sgl {
 class SurfaceRenderer {
 public:
     HRESULT initialize() noexcept;
+    // Step of the last failed initialize(), for the error message.
+    const char* init_failure_stage() const noexcept { return init_failure_stage_; }
     HRESULT draw(void* source_id, const DecodedImage& source, void* target_id,
         DecodedImage& target, Rect source_rect, Rect target_rect, RECT clip,
         std::optional<std::uint32_t> key, BlendMode blend, const char** failure_stage = nullptr,
@@ -38,7 +40,8 @@ public:
     bool gpu_holds_newer_pixels(void* id) const noexcept;
     void mark_palette_modified(void* id) noexcept;
     void forget(void* id) noexcept;
-    HRESULT open_screen(HWND window, const std::filesystem::path& config, std::string& error);
+    HRESULT open_screen(HWND window, const std::filesystem::path& config, std::string& error,
+        std::optional<DisplaySize> game_size = std::nullopt);
     HRESULT set_screen_size(DisplaySize size) noexcept;
     void close_screen() noexcept;
     void shutdown() noexcept;
@@ -47,6 +50,10 @@ public:
     DisplayMode display_mode() const noexcept;
     std::optional<unsigned> max_fps() const noexcept;
     HRESULT present(void* id, const DecodedImage& image) noexcept;
+    // Exact blending (the default) copies the target under translucent draws and reproduces the original integer
+    // formulas; otherwise hardware blend states combine the draws with the target without the copies. open_screen
+    // applies the [display] exact_blend setting.
+    void set_exact_blend(bool exact) noexcept;
 
 private:
     struct Surface {
@@ -100,6 +107,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
     Compositor compositor_;
+    const char* init_failure_stage_ = "";
     Presentation presentation_;
     std::unordered_map<void*, Surface> surfaces_;
     FrameCounters counters_{};
@@ -123,6 +131,7 @@ private:
     std::vector<std::uint32_t> layer_cells_;
     UINT layer_grid_columns_ = 0;
     UINT layer_grid_rows_ = 0;
+    bool exact_blend_ = true;
 };
 
 }

@@ -1,10 +1,12 @@
 #include "surface_renderer.hpp"
+#include <dxgi.h>
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <new>
 #include <stdexcept>
 #include <vector>
@@ -53,11 +55,30 @@ HRESULT SurfaceRenderer::initialize() noexcept {
     if (device_) return S_OK;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
-    if (FAILED(result)) return result;
+    // The shaders need feature level 10_0. Wine translates D3D11 to OpenGL (wined3d) or Vulkan (DXVK, wined3d
+    // with renderer=vulkan); some of those reject a request without a level list or the hardware driver type.
+    static constexpr D3D_FEATURE_LEVEL levels[] = {
+        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    HRESULT result = E_FAIL;
+    for (const D3D_DRIVER_TYPE type : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP}) {
+        ComPtr<IDXGIFactory1> factory;
+        ComPtr<IDXGIAdapter1> adapter;
+        if (type == D3D_DRIVER_TYPE_UNKNOWN) {
+            // Explicit first adapter: needed by some layers that do not map a null adapter.
+            if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || FAILED(factory->EnumAdapters1(0, &adapter)))
+                continue;
+        }
+        result = D3D11CreateDevice(adapter.Get(), type, nullptr, 0, levels, static_cast<UINT>(std::size(levels)),
+            D3D11_SDK_VERSION, &device, nullptr, &context);
+        if (SUCCEEDED(result)) break;
+    }
+    if (FAILED(result)) { init_failure_stage_ = "creating the Direct3D 11 device (feature level 10_0 or higher)"; return result; }
     result = compositor_.initialize(device.Get());
-    if (FAILED(result)) return result;
+    if (FAILED(result)) {
+        init_failure_stage_ = result == HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND) ?
+            "loading d3dcompiler_47/46/43.dll" : "compiling or creating the shaders";
+        return result;
+    }
     device_ = device;
     context_ = context;
     return S_OK;
@@ -311,7 +332,9 @@ HRESULT SurfaceRenderer::draw_impl(void* source_id, const DecodedImage& source, 
         std::min(bound(target_rect.right, 0, width, true), std::clamp<LONG>(clip.right, 0, width)),
         std::min(bound(target_rect.bottom, 0, height, true), std::clamp<LONG>(clip.bottom, 0, height))};
     const bool writes = written.left < written.right && written.top < written.bottom;
-    if (blend != BlendMode::Opaque) {
+    // Only exact blending reads the target through a background copy; hardware blending reads it in place.
+    const bool copies_background = blend != BlendMode::Opaque && exact_blend_;
+    if (copies_background) {
         if (failure_stage) *failure_stage = "alpha background allocation";
         hr = create_copy_texture(*dst, dst->background, dst->background_view);
         if (FAILED(hr)) return hr;
@@ -340,19 +363,19 @@ HRESULT SurfaceRenderer::draw_impl(void* source_id, const DecodedImage& source, 
         hr = compositor_.prepare(context_.Get(), dst->target.Get(), source_view,
             src->palette_view.Get(), mask_surface->view.Get(), target.width, target.height,
             source_rect, target_rect, clip, std::nullopt, Sampling::SglFixedPoint,
-            dst->background_view.Get(), modulation_color, BlendMode::AlphaMask, failure_stage, &renderer_source,
-            pending.draw);
+            copies_background ? dst->background_view.Get() : nullptr, modulation_color, BlendMode::AlphaMask,
+            failure_stage, &renderer_source, pending.draw);
     } else {
         hr = compositor_.prepare(context_.Get(), dst->target.Get(), source_view,
             source.format == ImageFormat::Indexed8 ? src->palette_view.Get() : nullptr, nullptr,
             target.width, target.height, source_rect, target_rect, clip, key, sampling,
-            blend != BlendMode::Opaque ? dst->background_view.Get() : nullptr,
+            copies_background ? dst->background_view.Get() : nullptr,
             modulation_color, blend, failure_stage, &renderer_source, pending.draw);
     }
     if (FAILED(hr)) return hr;
     ++counters_.draws;
     if (pending.draw.visible) {
-        if (blend != BlendMode::Opaque && writes) {
+        if (copies_background && writes) {
             pending.background = dst->background.Get();
             pending.copy = {static_cast<UINT>(written.left), static_cast<UINT>(written.top), 0,
                 static_cast<UINT>(written.right), static_cast<UINT>(written.bottom), 1};
@@ -420,6 +443,8 @@ void SurfaceRenderer::flush_pending() noexcept {
             const auto& a = pending_[left].draw;
             const auto& b = pending_[right].draw;
             if (a.pixel_shader != b.pixel_shader) return std::less<>()(a.pixel_shader, b.pixel_shader);
+            if (a.blend_state != b.blend_state) return std::less<>()(a.blend_state, b.blend_state);
+            if (a.blend_factor != b.blend_factor) return a.blend_factor < b.blend_factor;
             if (const int order = std::memcmp(a.resources, b.resources, sizeof(a.resources))) return order < 0;
             if (a.clip_in_shader != b.clip_in_shader) return a.clip_in_shader < b.clip_in_shader;
             if (const int order = std::memcmp(&a.clip, &b.clip, sizeof(a.clip))) return order < 0;
@@ -664,10 +689,20 @@ void SurfaceRenderer::forget(void* id) noexcept {
     surfaces_.erase(found);
 }
 
-HRESULT SurfaceRenderer::open_screen(HWND window, const std::filesystem::path& config, std::string& error) {
+HRESULT SurfaceRenderer::open_screen(HWND window, const std::filesystem::path& config, std::string& error,
+    std::optional<DisplaySize> game_size) {
     HRESULT hr = initialize();
     if (FAILED(hr)) { error = "Cannot initialize D3D11 device"; return hr; }
-    return presentation_.initialize_configured(device_.Get(), window, config, error);
+    hr = presentation_.initialize_configured(device_.Get(), window, config, error, game_size);
+    if (SUCCEEDED(hr)) set_exact_blend(presentation_.exact_blend());
+    return hr;
+}
+
+void SurfaceRenderer::set_exact_blend(bool exact) noexcept {
+    // Queued draws were prepared for the current mode; blended ones carry either a background copy or a blend state.
+    if (exact == exact_blend_) return;
+    flush_pending();
+    exact_blend_ = exact;
 }
 
 HRESULT SurfaceRenderer::set_screen_size(DisplaySize size) noexcept {
