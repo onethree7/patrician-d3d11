@@ -119,12 +119,22 @@ int main() {
         int opaque_id = 0, translucent_id = 0, target_id = 0;
         sgl::SurfaceRenderer sequence_renderer;
         const RECT full{0, 0, static_cast<LONG>(sequence_width), 1};
-        struct Step { const sgl::DecodedImage* source; int* id; float left; float width; sgl::BlendMode blend; };
+        struct Step {
+            const sgl::DecodedImage* source;
+            int* id;
+            float left, width;
+            sgl::BlendMode blend;
+            unsigned repeats = 1;
+            bool split = false;
+        };
         const Step steps[] = {
             {&opaque, &opaque_id, 2, 1, sgl::BlendMode::Opaque},
             {&translucent, &translucent_id, 2, 1, sgl::BlendMode::Alpha},
             {&translucent, &translucent_id, 5, 1, sgl::BlendMode::Alpha},
-            {&translucent, &translucent_id, 0, 2, sgl::BlendMode::Alpha},
+            {&translucent, &translucent_id, 0, 2, sgl::BlendMode::Alpha, 97},
+            {&opaque, &opaque_id, 1, 1, sgl::BlendMode::Opaque},
+            {&translucent, &translucent_id, 0, 2, sgl::BlendMode::Alpha, 3},
+            {&translucent, &translucent_id, 0, 2, sgl::BlendMode::Alpha, 17, true},
             {&translucent, &translucent_id, 5, 2, sgl::BlendMode::Multiply2},
             {&opaque, &opaque_id, 7, 1, sgl::BlendMode::Opaque},
             {&translucent, &translucent_id, 3, 1, sgl::BlendMode::Alpha},
@@ -132,12 +142,17 @@ int main() {
         for (const Step& step : steps) {
             const sgl::Rect source_rect{0, 0, step.width, 1};
             const sgl::Rect destination{step.left, 0, step.left + step.width, 1};
-            HRESULT hr = sequence_renderer.draw(step.id, *step.source, &target_id, target, source_rect, destination, full,
-                std::nullopt, step.blend);
-            if (FAILED(hr)) return hr;
-            if (synchronize_each) {
-                hr = sequence_renderer.synchronize_to_cpu(&target_id, target);
-                if (FAILED(hr)) return hr;
+            for (unsigned repeat = 0; repeat < step.repeats; ++repeat) {
+                const RECT clips[] = {step.split ? RECT{0, 0, 1, 1} : full, {1, 0, 2, 1}};
+                for (unsigned piece = 0; piece < (step.split ? 2u : 1u); ++piece) {
+                    HRESULT hr = sequence_renderer.draw(step.id, *step.source, &target_id, target, source_rect, destination,
+                        clips[piece], std::nullopt, step.blend);
+                    if (FAILED(hr)) return hr;
+                    if (synchronize_each) {
+                        hr = sequence_renderer.synchronize_to_cpu(&target_id, target);
+                        if (FAILED(hr)) return hr;
+                    }
+                }
             }
         }
         const HRESULT hr = sequence_renderer.synchronize_to_cpu(&target_id, target);

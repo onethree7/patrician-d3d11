@@ -921,6 +921,17 @@ int wmain(int argc, wchar_t** argv) {
     const std::array<std::uint32_t, 10> flag_values = {
         0u, 1u, 3u, 7u, 0x20u, 0x21u, 0x23u, 0x27u, 0x01000050u, 0x05000010u
     };
+    // Keyed memory textures in the original have initial palette alpha bytes that vary between allocations.
+    // Compare their RGB entries here; the explicit ChangePalette tests above compare all four channels.
+    const auto initial_palette_matches = [](const void* original, const void* current, bool keyed) {
+        if (!original || !current) return original == current;
+        if (!keyed) return std::memcmp(original, current, 1024) == 0;
+        const auto* a = static_cast<const std::uint8_t*>(original);
+        const auto* b = static_cast<const std::uint8_t*>(current);
+        for (std::size_t i = 0; i < 1024; i += 4)
+            if (std::memcmp(a + i, b + i, 3) != 0) return false;
+        return true;
+    };
     for (std::size_t i = 0; i < widths.size() * flag_values.size(); ++i) {
         const auto width = widths[i / flag_values.size()];
         const auto flags = flag_values[i % flag_values.size()];
@@ -947,16 +958,15 @@ int wmain(int argc, wchar_t** argv) {
         std::memcpy(&new_key, new_header + 8, sizeof(new_key));
         std::memcpy(&new_pitch, new_header + 0x28, sizeof(new_pitch));
         if (!before_pixels || !new_before_pixels || raw_key != new_key || initial_pitch != new_pitch ||
-            (before_palette == 0) != (new_before_palette == 0) ||
             std::memcmp(reinterpret_cast<void*>(before_pixels), reinterpret_cast<void*>(new_before_pixels), initial_pitch * 3) != 0 ||
-            (before_palette && std::memcmp(reinterpret_cast<void*>(before_palette), reinterpret_cast<void*>(new_before_palette), 1024) != 0)) return 60;
+            !initial_palette_matches(reinterpret_cast<void*>(before_palette), reinterpret_cast<void*>(new_before_palette),
+                (flags & 7) == 7)) return 60;
         LockedTexture output = {}, new_output = {};
         if (!lock(image, &output, 1) || !replacement_lock(new_image, &new_output, 1) || !output.pixels || !new_output.pixels) return 56;
         if (!before_pixels || !new_before_pixels || header[0x24] != new_header[0x24] || header[0x34] != new_header[0x34] ||
             header[0x37] != new_header[0x37] || output.width != new_output.width || output.height != new_output.height || output.pitch != new_output.pitch ||
             std::memcmp(output.pixels, new_output.pixels, output.pitch * output.height) != 0 ||
-            (output.palette == nullptr) != (new_output.palette == nullptr) ||
-            (output.palette && std::memcmp(output.palette, new_output.palette, 1024) != 0)) return 57;
+            !initial_palette_matches(output.palette, new_output.palette, (flags & 7) == 7)) return 57;
         std::printf("Created flags=%02x: %ux%u pitch=%u bpp=%u state=%02x key=%08x pre_pixels=%s palette=%s",
             flags, output.width, output.height, output.pitch, header[0x24], header[0x34], raw_key,
             before_pixels ? "yes" : "no", output.palette ? "yes" : "no");
@@ -966,6 +976,8 @@ int wmain(int argc, wchar_t** argv) {
         replacement_unlock(new_image);
         if (!lock(image, &output, 2) || !replacement_lock(new_image, &new_output, 2)) return 58;
         if (output.palette) {
+            for (std::uint32_t index = 0; index < 256; ++index)
+                output.palette[index] = new_output.palette[index] = 0xff000000u | (index * 0x010101u);
             output.pixels[0] = new_output.pixels[0] = 18;
             output.palette[0] = new_output.palette[0] = 0xabcdef01;
         } else {
@@ -2470,22 +2482,27 @@ int wmain(int argc, wchar_t** argv) {
     if (!original_draw_line || !replacement_draw_line) return 120;
     constexpr std::uint32_t line_background = 0xff29435du;
     constexpr std::uint32_t line_color = 0xffc0712bu;
-    void* old_line_target = create_memory(32, 24, 0);
-    void* new_line_target = replacement_create_memory(32, 24, 0);
-    if (!old_line_target || !new_line_target) return 121;
+    constexpr std::uint16_t line_size = 72;
+    void* old_line_target = create_memory(line_size, line_size, 0);
+    void* new_line_target = replacement_create_memory(line_size, line_size, 0);
+    void* line_source = replacement_create_memory(1, 1, 0);
+    if (!old_line_target || !new_line_target || !line_source) return 121;
     LockedTexture old_line_pixels = {}, new_line_pixels = {};
+    if (!replacement_lock(line_source, &new_line_pixels, 2)) return 122;
+    std::memcpy(new_line_pixels.pixels, &line_background, 4);
+    replacement_unlock(line_source);
     old_set_color(line_color);
     replacement_constant(line_color);
     // Draws one line with both libraries on cleared surfaces and compares every pixel.
-    const auto compare_line = [&](float x1, float y1, float x2, float y2) {
+    const auto compare_line = [&](float x1, float y1, float x2, float y2, unsigned repeats, bool gpu = false) {
         set_target(nullptr);
         replacement_target(nullptr);
         if (!lock(old_line_target, &old_line_pixels, 2) || !replacement_lock(new_line_target, &new_line_pixels, 2) ||
-            old_line_pixels.width != 32 || old_line_pixels.height != 24 ||
-            new_line_pixels.width != 32 || new_line_pixels.height != 24 ||
-            old_line_pixels.pitch < 32 * 4u || new_line_pixels.pitch < 32 * 4u) return 122;
-        for (std::uint32_t y = 0; y < 24; ++y) {
-            for (std::uint32_t x = 0; x < 32; ++x) {
+            old_line_pixels.width != line_size || old_line_pixels.height != line_size ||
+            new_line_pixels.width != line_size || new_line_pixels.height != line_size ||
+            old_line_pixels.pitch < line_size * 4u || new_line_pixels.pitch < line_size * 4u) return 122;
+        for (std::uint32_t y = 0; y < line_size; ++y) {
+            for (std::uint32_t x = 0; x < line_size; ++x) {
                 std::memcpy(old_line_pixels.pixels + y * old_line_pixels.pitch + x * 4u, &line_background, 4);
                 std::memcpy(new_line_pixels.pixels + y * new_line_pixels.pitch + x * 4u, &line_background, 4);
             }
@@ -2494,14 +2511,22 @@ int wmain(int argc, wchar_t** argv) {
         replacement_unlock(new_line_target);
         set_target(old_line_target);
         replacement_target(new_line_target);
-        original_draw_line(x1, y1, x2, y2);
-        replacement_draw_line(x1, y1, x2, y2);
+        if (gpu) {
+            // Write the existing background color at an in-clip pixel to exercise the GPU line path.
+            void* previous = replacement_source(line_source);
+            replacement_draw(0, 0, 4, 4, 1, 1);
+            replacement_source(previous);
+        }
+        for (unsigned repeat = 0; repeat < repeats; ++repeat) {
+            original_draw_line(x1, y1, x2, y2);
+            replacement_draw_line(x1, y1, x2, y2);
+        }
         set_target(nullptr);
         replacement_target(nullptr);
         if (!lock(old_line_target, &old_line_pixels, 1) || !replacement_lock(new_line_target, &new_line_pixels, 1)) return 123;
         int result = 0;
-        for (std::uint32_t y = 0; y < 24 && !result; ++y) {
-            for (std::uint32_t x = 0; x < 32; ++x) {
+        for (std::uint32_t y = 0; y < line_size && !result; ++y) {
+            for (std::uint32_t x = 0; x < line_size; ++x) {
                 std::uint32_t old_pixel = 0, new_pixel = 0;
                 std::memcpy(&old_pixel, old_line_pixels.pixels + y * old_line_pixels.pitch + x * 4u, 4);
                 std::memcpy(&new_pixel, new_line_pixels.pixels + y * new_line_pixels.pitch + x * 4u, 4);
@@ -2524,12 +2549,13 @@ int wmain(int argc, wchar_t** argv) {
         {1, 2, 23, 9}, {23, 10, 1, 3}, {3, 21, 11, 1}, {-7, 5, 39, 18}, {31, 23, 0, 0}, {16, 12, 16, 12},
         {1, 9, 23, 2}, {23, 2, 1, 9}, {23, 9, 1, 2}, {15, 3, 27, 12}, {27, 12, 15, 3},
         {5, 1, 12, 23}, {12, 23, 5, 1}, {12, 1, 5, 23}, {5, 23, 12, 1}, {6, 0, 30, 12}, {29, 20, 9, 25},
+        {7, 5, 1, 13}, {-1, 0, 19, 10},
         {2.5f, 5, 20.5f, 5}, {3, 2.5f, 3, 20.5f}, {3.5f, 6.5f, 27.5f, 6.5f}, {4.5f, 4.5f, 4.5f, 4.5f}, {5.5f, 5.5f, 5.5f, 5.5f}};
     std::uint32_t line_seed = 4242;
     const auto next_line_value = [&line_seed] { line_seed = line_seed * 1664525u + 1013904223u; return line_seed >> 8; };
-    const auto compare_lines = [&]() {
+    const auto compare_lines = [&](unsigned repeats) {
         for (const auto& line : fixed_lines)
-            if (const int result = compare_line(line[0], line[1], line[2], line[3])) return result;
+            if (const int result = compare_line(line[0], line[1], line[2], line[3], repeats)) return result;
         for (int index = 0; index < 4500; ++index) {
             const int kind = index / 1500;
             const auto coordinate = [&](int range) {
@@ -2538,7 +2564,7 @@ int wmain(int argc, wchar_t** argv) {
                 return static_cast<float>(static_cast<int>(next_line_value() % 601) - 300);
             };
             const float x1 = coordinate(36), y1 = coordinate(28), x2 = coordinate(36), y2 = coordinate(28);
-            if (const int result = compare_line(x1, y1, x2, y2)) return result;
+            if (const int result = compare_line(x1, y1, x2, y2, repeats)) return result;
         }
         return 0;
     };
@@ -2546,7 +2572,19 @@ int wmain(int argc, wchar_t** argv) {
     replacement_clip_mode(1);
     clip_rect(2, 2, 30, 22);
     replacement_clip_rect(2, 2, 30, 22);
-    if (const int result = compare_lines()) return result;
+    if (const int result = compare_lines(1)) return result;
+    old_set_color(0x80315a8c);
+    replacement_constant(0x80315a8c);
+    if (const int result = compare_lines(5)) return result;
+    clip_rect(2, 2, 70, 70);
+    replacement_clip_rect(2, 2, 70, 70);
+    for (const auto& line : fixed_lines)
+        if (const int result = compare_line(line[0], line[1], line[2], line[3], 5, true)) return result;
+    for (const auto& line : {std::array<float, 4>{-7, 5, 71, 51}, {2, 68, 57, -4}, {10, 0, 45, 71}, {1, 71, 30, 0}}) {
+        if (const int result = compare_line(line[0], line[1], line[2], line[3], 5, true)) return result;
+    }
+    old_set_color(line_color);
+    replacement_constant(line_color);
     // The original draws the line once per clipper rectangle. The rectangles are apart so that both clippers hold the
     // same two: after overlapping unions and cuts the original merges and orders its rectangles differently, which
     // keeps the covered pixels equal but moves the entry edges.
@@ -2558,7 +2596,12 @@ int wmain(int argc, wchar_t** argv) {
     clip_mode(2);
     replacement_clip_mode(2);
     for (const RECT& region : {RECT{3, 3, 12, 12}, RECT{17, 9, 29, 21}}) { old_add(&region); new_add(&region); }
-    const int clipper_result = compare_lines();
+    int clipper_result = compare_lines(1);
+    if (!clipper_result) {
+        old_set_color(0x80315a8c);
+        replacement_constant(0x80315a8c);
+        clipper_result = compare_lines(5);
+    }
     old_set_region(old_line_prior);
     new_set_region(new_line_prior);
     old_free_region(old_line_region);
@@ -2568,7 +2611,8 @@ int wmain(int argc, wchar_t** argv) {
     if (clipper_result) return clipper_result;
     free_image(old_line_target);
     replacement_free(new_line_target);
-    std::puts("SGL DrawLine: original and replacement match for 4522 lines under a clip rectangle and under a clipper.");
+    replacement_free(line_source);
+    std::puts("SGL DrawLine: original and replacement match for 4524 opaque and repeated translucent lines under a clip rectangle and under a clipper.");
     std::printf("%s %ux%u source stretch to %ux%u: original and D3D11 replacement match byte-for-byte.\n",
         captured_stretch_source.empty() ? "Synthetic" : "Captured", wide_source_width, wide_source_height,
         wide_target_width, wide_target_height);

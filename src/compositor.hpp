@@ -17,6 +17,15 @@ struct Rect {
 // PresentSharp: final output scaling. Nearest texel, blended only across the one output pixel that
 // straddles a texel edge, so non-integer scale factors keep even pixel widths without blurring.
 enum class Sampling { Center, SglFixedPoint, SglBilinear, PresentSharp };
+
+// One pixel per step along the major axis, for up to 32 steps in an integer destination rectangle.
+// Bit i marks a step that advances the minor coordinate before drawing pixel i. Bit 0 is always clear.
+struct LineCoverage {
+    std::uint32_t advances;
+    bool steep;
+    bool reverse_major;
+    bool reverse_minor;
+};
 // FillAlpha reproduces sgl_FillSolidRect's translucent fill: (source * a >> 8) + (background * (255 - a) >> 8), with a
 // taken from the modulation alpha.
 enum class BlendMode { Opaque, Alpha, Multiply, MultiplyModulated, Multiply2, Additive, AdditiveModulated, AlphaMask, FillAlpha };
@@ -110,7 +119,8 @@ private:
         UINT target_width, UINT target_height, Rect source_rect, Rect destination_rect, RECT clip,
         std::optional<std::uint32_t> color_key, Sampling sampling, ID3D11ShaderResourceView* background,
         std::uint32_t modulation_color, BlendMode blend, const char** failure_stage,
-        const RendererSource* renderer_source, PreparedDraw& prepared) noexcept;
+        const RendererSource* renderer_source, PreparedDraw& prepared, const LineCoverage* line = nullptr) noexcept;
+    bool merge_alpha_draw(PreparedDraw& previous, const PreparedDraw& next) const noexcept;
     // Records prepared draws in order. Their per-draw data goes into the instance buffer with one map, and each run of
     // neighbouring draws with the same target, pixel shader and resources, and either the same clip or all with
     // clip_in_shader, becomes one instanced draw call under the bounding box of their clips.

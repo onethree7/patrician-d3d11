@@ -54,10 +54,29 @@ static uint2 fixed_origin;
 static uint2 fixed_step;
 static float2 fractional_step;
 static float4 modulation_color;
+bool line_covers_pixel(Vertex input) {
+    int2 pixel = int2(input.position.xy);
+    bool steep = (input.fixed_origin.y & 1) != 0;
+    int major = steep ? pixel.y : pixel.x;
+    int minor = steep ? pixel.x : pixel.y;
+    int major_first = steep ? int(input.destination.y) : int(input.destination.x);
+    int major_last = (steep ? int(input.destination.w) : int(input.destination.z)) - 1;
+    int minor_first = steep ? int(input.destination.x) : int(input.destination.y);
+    int minor_last = (steep ? int(input.destination.z) : int(input.destination.w)) - 1;
+    uint step = (input.fixed_origin.y & 2) != 0 ? major_last - major : major - major_first;
+    // Count advances up to this step. Use integer operations available on shader model 4.
+    uint bits = input.fixed_origin.x << (31 - step);
+    bits -= (bits >> 1) & 0x55555555u;
+    bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
+    bits = (bits + (bits >> 4)) & 0x0f0f0f0fu;
+    int offset = (bits * 0x01010101u) >> 24;
+    return minor == ((input.fixed_origin.y & 4) != 0 ? minor_last - offset : minor_first + offset);
+}
 // Draws of one call may have different clips; each keeps the pixels inside its own, as a scissor would.
 void load_draw(Vertex input) {
     int2 pixel = int2(input.position.xy);
     if (any(pixel < input.clip.xy) || any(pixel >= input.clip.zw)) discard;
+    if (input.fixed_sampling == 5 && !line_covers_pixel(input)) discard;
     destination = input.destination;
     source_uv = input.source_uv;
     source_origin = input.source_origin;
@@ -102,6 +121,7 @@ float4 modulate_color(float4 color) {
     return color * modulation_color;
 }
 float4 sample_pixel(Vertex input) {
+    if (fixed_sampling == 5) return source_texture.Load(int3(0, 0, 0));
     if (fixed_sampling == 3) {
         uint2 position = fixed_origin + uint2(floor(input.position.xy) - source_origin) * fixed_step;
         uint2 pixel = position >> 15;
@@ -156,20 +176,25 @@ float4 keyed_pixel_main(Vertex input) : SV_Target {
     if (matches_key(color)) discard;
     return modulate_color(color);
 }
-float4 alpha_blend(float4 color, Vertex input) {
+float4 alpha_blend(float4 color, Vertex input, uint repeats) {
     // The original scales every channel by the constant color with (source * constant) >> 8, which is also the
     // (source * 255) >> 8 it applies for opaque white.
     int4 source = int4(round(saturate(color) * 255));
     int4 tint = int4(round(saturate(modulation_color) * 255));
     int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
     source = (source * tint) >> 8;
-    int4 product = (source - background) * source.a;
-    product = (product << 16) >> 16;
-    return float4((background + (product >> 8)) & 255) / 255.0;
+    do {
+        int4 product = (source - background) * source.a;
+        product = (product << 16) >> 16;
+        int4 next = (background + (product >> 8)) & 255;
+        if (all(next == background)) break;
+        background = next;
+    } while (--repeats != 0);
+    return float4(background) / 255.0;
 }
 float4 alpha_pixel_main(Vertex input) : SV_Target {
     load_draw(input);
-    return alpha_blend(sample_pixel(input), input);
+    return alpha_blend(sample_pixel(input), input, color_key);
 }
 float4 additive_blend(float4 color, Vertex input) {
     int4 source = int4(round(saturate(color) * 255));
@@ -257,7 +282,7 @@ float4 alpha_indexed_main(Vertex input) : SV_Target {
     uint3 channels = uint3(round(saturate(color.rgb) * 255));
     if (color_key != 0xffffffff && ((channels.r << 16) | (channels.g << 8) | channels.b) == (color_key & 0xffffff))
         discard;
-    return alpha_blend(color, input);
+    return alpha_blend(color, input, 1);
 }
 float4 multiply_indexed_main(Vertex input) : SV_Target {
     load_draw(input);
@@ -729,7 +754,7 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
     UINT target_width, UINT target_height, Rect source_rect, Rect destination_rect, RECT clip,
     std::optional<std::uint32_t> color_key, Sampling sampling, ID3D11ShaderResourceView* background,
     std::uint32_t modulation_color, BlendMode blend, const char** failure_stage,
-    const RendererSource* renderer_source, PreparedDraw& prepared) noexcept {
+    const RendererSource* renderer_source, PreparedDraw& prepared, const LineCoverage* line) noexcept {
     prepared.visible = false;
     const auto fail = [failure_stage](const char* stage, HRESULT result) {
         if (failure_stage) *failure_stage = stage;
@@ -946,11 +971,17 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
         static_cast<float>(modulation_color & 0xff) / 255.0f,
         static_cast<float>((modulation_color >> 24) & 0xff) / 255.0f,
     };
+    if (line) {
+        fixed_sampling = 5;
+        fixed_origin[0] = line->advances;
+        fixed_origin[1] = (line->steep ? 1u : 0u) | (line->reverse_major ? 2u : 0u) |
+            (line->reverse_minor ? 4u : 0u);
+    }
     const Geometry geometry = {
         {destination_rect.left, destination_rect.top, destination_rect.right, destination_rect.bottom},
         {source_rect.left / width, source_rect.top / height, source_rect.right / width, source_rect.bottom / height},
         {static_cast<float>(target_width), static_cast<float>(target_height)}, {sample_origin[0], sample_origin[1]},
-        color_key.value_or(no_color_key), fixed_sampling,
+        !palette && blend == BlendMode::Alpha ? 1u : color_key.value_or(no_color_key), fixed_sampling,
         {fixed_origin[0], fixed_origin[1]}, {fixed_step[0], fixed_step[1]},
         {fractional_step[0], fractional_step[1]},
         {modulation[0], modulation[1], modulation[2], modulation[3]},
@@ -982,6 +1013,24 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
     std::memcpy(prepared.resources, resources, sizeof(resources));
     prepared.visible = true;
     return S_OK;
+}
+
+bool Compositor::merge_alpha_draw(PreparedDraw& previous, const PreparedDraw& next) const noexcept {
+    // The unkeyed BGRA alpha shader uses the unused color key slot for its repeat count.
+    constexpr auto offset = offsetof(Geometry, color_key);
+    constexpr auto end = offset + sizeof(std::uint32_t);
+    if (previous.pixel_shader != alpha_pixel_shader_.Get() || next.pixel_shader != previous.pixel_shader ||
+        previous.target != next.target ||
+        std::memcmp(previous.resources, next.resources, sizeof(next.resources)) != 0 ||
+        std::memcmp(previous.constants, next.constants, offset) != 0 ||
+        std::memcmp(previous.constants + end, next.constants + end, sizeof(next.constants) - end) != 0)
+        return false;
+    std::uint32_t repeats;
+    std::memcpy(&repeats, previous.constants + offset, sizeof(repeats));
+    if (repeats >= 64) return false;
+    ++repeats;
+    std::memcpy(previous.constants + offset, &repeats, sizeof(repeats));
+    return true;
 }
 
 void Compositor::record(ID3D11DeviceContext* context, const PreparedDraw* const* draws, UINT count,

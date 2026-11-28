@@ -14,7 +14,8 @@ public:
     HRESULT draw(void* source_id, const DecodedImage& source, void* target_id,
         DecodedImage& target, Rect source_rect, Rect target_rect, RECT clip,
         std::optional<std::uint32_t> key, BlendMode blend, const char** failure_stage = nullptr,
-        std::uint32_t modulation_color = 0xffffffff, Sampling sampling = Sampling::SglFixedPoint) noexcept;
+        std::uint32_t modulation_color = 0xffffffff, Sampling sampling = Sampling::SglFixedPoint,
+        const LineCoverage* line = nullptr) noexcept;
     HRESULT draw_masked(void* source_id, const DecodedImage& source, void* mask_id,
         const DecodedImage& mask, void* target_id, DecodedImage& target, Rect source_rect,
         Rect target_rect, RECT clip, std::uint32_t modulation_color = 0xffffffff,
@@ -95,7 +96,8 @@ private:
     HRESULT draw_impl(void* source_id, const DecodedImage& source, void* mask_id,
         const DecodedImage* mask, void* target_id, DecodedImage& target, Rect source_rect,
         Rect target_rect, RECT clip, std::optional<std::uint32_t> key, BlendMode blend,
-        const char** failure_stage, std::uint32_t modulation_color, Sampling sampling, bool self_copy = false) noexcept;
+        const char** failure_stage, std::uint32_t modulation_color, Sampling sampling, bool self_copy = false,
+        const LineCoverage* line = nullptr) noexcept;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
