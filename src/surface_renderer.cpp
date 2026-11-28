@@ -12,6 +12,10 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+bool overlaps(const RECT& a, const RECT& b) noexcept {
+    return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
 HRESULT as_bgra(const sgl::DecodedImage& image, std::vector<std::uint8_t>& converted,
     const std::uint8_t*& pixels, UINT& pitch) noexcept {
     pixels = image.pixels.data();
@@ -216,9 +220,9 @@ HRESULT SurfaceRenderer::draw_water(void* id, const DecodedImage& image, const R
 
 HRESULT SurfaceRenderer::draw(void* source_id, const DecodedImage& source, void* target_id,
     DecodedImage& target, Rect source_rect, Rect target_rect, RECT clip, std::optional<std::uint32_t> key, BlendMode blend,
-    const char** failure_stage, std::uint32_t modulation_color, Sampling sampling) noexcept {
+    const char** failure_stage, std::uint32_t modulation_color, Sampling sampling, const LineCoverage* line) noexcept {
     return draw_impl(source_id, source, nullptr, nullptr, target_id, target, source_rect,
-        target_rect, clip, key, blend, failure_stage, modulation_color, sampling);
+        target_rect, clip, key, blend, failure_stage, modulation_color, sampling, false, line);
 }
 
 HRESULT SurfaceRenderer::draw_masked(void* source_id, const DecodedImage& source, void* mask_id,
@@ -237,7 +241,8 @@ HRESULT SurfaceRenderer::copy_within(void* id, DecodedImage& image, Rect source_
 HRESULT SurfaceRenderer::draw_impl(void* source_id, const DecodedImage& source, void* mask_id,
     const DecodedImage* mask, void* target_id, DecodedImage& target, Rect source_rect,
     Rect target_rect, RECT clip, std::optional<std::uint32_t> key, BlendMode blend,
-    const char** failure_stage, std::uint32_t modulation_color, Sampling sampling, bool self_copy) noexcept {
+    const char** failure_stage, std::uint32_t modulation_color, Sampling sampling, bool self_copy,
+    const LineCoverage* line) noexcept {
     if (failure_stage) *failure_stage = "argument validation";
     if (!source_id || !target_id || (source_id == target_id) != self_copy ||
         (mask && mask_id == target_id) ||
@@ -347,11 +352,23 @@ HRESULT SurfaceRenderer::draw_impl(void* source_id, const DecodedImage& source, 
             source.format == ImageFormat::Indexed8 ? src->palette_view.Get() : nullptr, nullptr,
             target.width, target.height, source_rect, target_rect, clip, key, sampling,
             blend != BlendMode::Opaque ? dst->background_view.Get() : nullptr,
-            modulation_color, blend, failure_stage, &renderer_source, pending.draw);
+            modulation_color, blend, failure_stage, &renderer_source, pending.draw, line);
     }
     if (FAILED(hr)) return hr;
     ++counters_.draws;
     if (pending.draw.visible) {
+        // Split clips interleave the pieces of repeated sprites. A piece can only merge with the last draw that
+        // touches its pixels. Resource updates and self-copies flush before they can read or change queued pixels.
+        if (blend == BlendMode::Alpha && source.format == ImageFormat::Bgra32 && writes &&
+            static_cast<std::uint64_t>(written.right - written.left) * (written.bottom - written.top) <= 4096) {
+            const auto candidates = std::min<std::size_t>(8, pending_.size());
+            for (std::size_t i = 0; i < candidates; ++i) {
+                auto& prior = pending_[pending_.size() - 1 - i];
+                if (!overlaps(prior.written, written)) continue;
+                if (compositor_.merge_alpha_draw(prior.draw, pending.draw)) return S_OK;
+                break;
+            }
+        }
         if (blend != BlendMode::Opaque && writes) {
             pending.background = dst->background.Get();
             pending.copy = {static_cast<UINT>(written.left), static_cast<UINT>(written.top), 0,
@@ -499,8 +516,7 @@ HRESULT SurfaceRenderer::assign_layer(const Surface& target, const RECT& written
             }
             for (std::uint16_t entry = 0; entry < cell.count; ++entry) {
                 const PendingDraw& queued = pending_[cell.draws[entry]];
-                if (queued.written.left < written.right && written.left < queued.written.right &&
-                    queued.written.top < written.bottom && written.top < queued.written.bottom)
+                if (overlaps(queued.written, written))
                     needed = std::max(needed, queued.layer + 1);
             }
         }

@@ -35,8 +35,66 @@ void* after_top_bar = nullptr;
 void* after_options_begin = nullptr;
 void* after_resolution_label = nullptr;
 void* after_color_depth_load = nullptr;
+void* after_convoy_route = nullptr;
+void* skip_convoy_route = nullptr;
+void* original_selection_marker_draw = nullptr;
 void* original_fast_forward_layout = nullptr;
 std::uint32_t pending_resolution = 0;
+
+// The map renderer resolves each selected ship to its 16-bit convoy leader before this hook.
+// Its selection loop runs on the game thread and starts at index zero on every map redraw.
+bool __cdecl first_convoy_route(std::uint16_t ship, std::uint32_t index) noexcept {
+    static std::array<bool, 65536> seen{};
+    if (!index) seen.fill(false);
+    if (seen[ship]) return false;
+    seen[ship] = true;
+    return true;
+}
+
+__declspec(naked) void convoy_route_hook() {
+    __asm {
+        // ESI is the resolved leader; [esp + 34h] is the selection index at this instruction.
+        pushfd
+        pushad
+        mov eax, [esp + 58h]
+        push eax
+        push esi
+        call first_convoy_route
+        add esp, 8
+        test al, al
+        jz duplicate
+        popad
+        popfd
+        mov ebx, dword ptr ds:[6dfc14h]
+        jmp [after_convoy_route]
+    duplicate:
+        popad
+        popfd
+        jmp [skip_convoy_route]
+    }
+}
+
+// The original marker call has six cdecl arguments. After it returns, advance the selection loop to its end.
+__declspec(naked) void selection_marker_hook() {
+    __asm {
+        push dword ptr [esp + 18h]
+        push dword ptr [esp + 18h]
+        push dword ptr [esp + 18h]
+        push dword ptr [esp + 18h]
+        push dword ptr [esp + 18h]
+        push dword ptr [esp + 18h]
+        call [original_selection_marker_draw]
+        add esp, 18h
+        pushfd
+        push eax
+        mov eax, [esp + 54h]
+        dec eax
+        mov [esp + 4ch], eax
+        pop eax
+        popfd
+        ret
+    }
+}
 
 constexpr std::array<sgl::DisplaySize, 4> supported_sizes = {{
     {1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}
@@ -362,6 +420,9 @@ const std::uint8_t options_hit_test_call_bytes[] = {0xe8,0x3a,0x86,0x06,0x00};
 const std::uint8_t cancel_escape_call_bytes[] = {0xe8,0x0b,0x10,0,0};
 const std::uint8_t cancel_button_call_bytes[] = {0xe8,0x6e,0x01,0,0};
 const std::uint8_t apply_button_call_bytes[] = {0xe8,0x52,0xdd,0xff,0xff};
+const std::uint8_t convoy_route_bytes[] = {0x8b,0x1d,0x14,0xfc,0x6d,0};
+const std::uint8_t convoy_route_skip_bytes[] = {0x8b,0x4c,0x24,0x34,0x8b,0x44,0x24,0x3c};
+const std::uint8_t selection_marker_bytes[] = {0xe8,0xba,0xe0,0x06,0x00};
 
 struct Patch {
     std::uint32_t rva;
@@ -373,6 +434,8 @@ struct Patch {
     bool requires_accelerated_map = false;
 };
 const Patch patches[] = {
+    {0x4b3ae, convoy_route_bytes, sizeof(convoy_route_bytes), convoy_route_hook, &after_convoy_route},
+    {0x4d271, selection_marker_bytes, sizeof(selection_marker_bytes), selection_marker_hook, nullptr, true},
     {0x12c5, fast_forward_layout_call_bytes, sizeof(fast_forward_layout_call_bytes), reinterpret_cast<void (*)()>(place_fast_forward_map_ui_element), nullptr, true, true},
     {0x23bbd, options_bytes, sizeof(options_bytes), options_resolution, &after_options},
     {0x32d1e, before_bytes, sizeof(before_bytes), scene_resolution_before, &before_scene},
@@ -668,6 +731,10 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
             return false;
         }
     }
+    if (std::memcmp(base + 0x4b609, convoy_route_skip_bytes, sizeof(convoy_route_skip_bytes)) != 0) {
+        error = "Convoy route: executable code does not match the verified profile";
+        return false;
+    }
     if (std::memcmp(base + accelerated_map_width_branch_rva,
             accelerated_map_width_branch_original.data(), accelerated_map_width_branch_original.size()) != 0) {
         error = "Fast-forward map: executable code does not match the verified GOG profile";
@@ -701,6 +768,8 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
     game_height = size.height;
     accelerated_map_source = size;
     game = base;
+    skip_convoy_route = base + 0x4b609;
+    original_selection_marker_draw = base + 0xbb330;
     for (const auto& patch : patches) {
         if (patch.requires_accelerated_map && !accelerated_map_available) continue;
         if (patch.continuation) *patch.continuation = base + patch.rva + patch.length;

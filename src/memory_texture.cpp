@@ -2074,7 +2074,8 @@ extern "C" void __cdecl sgl_ClearBuffer(std::uint32_t flags, std::uint32_t color
 }
 
 // Fills within the active clipper's rectangles, or within only_clip (logical, inside the destination) when given.
-static void fill_solid_rect(int x, int y, int width, int height, const RECT* only_clip) {
+static void fill_solid_rect(int x, int y, int width, int height, const RECT* only_clip,
+    const sgl::LineCoverage* line = nullptr) {
     const auto entry = textures.find(render_destination);
     if (entry == textures.end()) return;
     if (width <= 0 || height <= 0) return;
@@ -2155,7 +2156,8 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
             if (!intersect_with(region, {0, 0, static_cast<LONG>(image.width), static_cast<LONG>(image.height)})) return;
             const char* failure_stage = nullptr;
             if (FAILED(surface_renderer.draw(fill_source, *fill_source, render_destination, image, {0, 0, 1, 1},
-                target_rect, region, std::nullopt, blend, &failure_stage, modulation)))
+                target_rect, region, std::nullopt, blend, &failure_stage, modulation,
+                sgl::Sampling::SglFixedPoint, line)))
                 sgl::unimplemented(failure_stage ? failure_stage : "sgl_FillSolidRect D3D11 fill");
         };
         if (only_clip) {
@@ -2236,8 +2238,9 @@ extern "C" void __cdecl sgl_FillSolidRect(int x, int y, int width, int height) {
 // in 32-bit fixed point: the minor-axis step is floor(minor * 2^32 / major) and the accumulator starts at one half.
 // An exact half therefore rounds up where the step is exact and down where it was truncated. The line is drawn once per
 // clip rectangle; where it enters a rectangle across the minor axis, the setup finds the first pixel with a strict
-// comparison, so a pixel that reaches the entry row (column) at an exact half is left out of that rectangle. Each run
-// of the line's pixels in one row (one column for steep lines) is filled as one rectangle.
+// comparison, so a pixel that reaches the entry row (column) at an exact half is left out of that rectangle. For steep
+// rising lines the original clips the minor axis first, including when both axes enter at the same step. Each run of
+// the line's pixels in one row (one column for steep lines) is filled as one rectangle.
 extern "C" void __cdecl sgl_DrawLine(float x1, float y1, float x2, float y2) {
     constexpr float limit = 1 << 24;
     for (const float value : {x1, y1, x2, y2})
@@ -2257,8 +2260,14 @@ extern "C" void __cdecl sgl_DrawLine(float x1, float y1, float x2, float y2) {
     std::lock_guard<TexturesMutex> lock(textures_mutex);
     const auto destination = textures.find(render_destination);
     if (destination == textures.end()) return;
-    std::vector<RECT> clips;
-    collect_draw_clips(destination->second->image, clips);
+    auto& image = destination->second->image;
+    sgl::ScreenTransform transform;
+    const bool unit_transform = !make_screen_transform(render_destination, image, transform) ||
+        (transform.scale == 1.0 && transform.offset_x == 0.0 && transform.offset_y == 0.0);
+    const bool batch_line = minor != 0 && unit_transform && surface_renderer.gpu_holds_newer_pixels(render_destination);
+    const RECT bounds{start_x, std::min(start_y, end_y), end_x + 1, std::max(start_y, end_y) + 1};
+    static std::vector<RECT> clips;
+    collect_draw_clips(image, clips, &bounds);
     for (const RECT& clip : clips) {
         const long major_low = steep ? clip.top : clip.left, major_high = (steep ? clip.bottom : clip.right) - 1;
         const long minor_low = steep ? clip.left : clip.top, minor_high = (steep ? clip.right : clip.bottom) - 1;
@@ -2269,27 +2278,39 @@ extern "C" void __cdecl sgl_DrawLine(float x1, float y1, float x2, float y2) {
         const long entry = minor_step > 0 ? minor_low - minor_start : minor_start - minor_high;
         RECT run{};
         bool open = false;
+        sgl::LineCoverage coverage{0, steep, major_step < 0, minor_step < 0};
+        unsigned count = 0;
+        long previous_across = 0;
         const auto flush = [&] {
-            if (open) fill_solid_rect(run.left, run.top, run.right - run.left + 1, run.bottom - run.top + 1, &clip);
+            if (open) fill_solid_rect(run.left, run.top, run.right - run.left + 1, run.bottom - run.top + 1, &clip,
+                batch_line ? &coverage : nullptr);
             open = false;
+            coverage.advances = 0;
+            count = 0;
         };
         for (long step = first; step <= last; ++step) {
             const std::uint64_t position = static_cast<std::uint64_t>(step) * fraction_step + (1ull << 31);
             const auto offset = static_cast<long>(position >> 32);
             const long across = minor_start + offset * minor_step;
             if (across < minor_low || across > minor_high ||
-                (offset == entry && step > first && static_cast<std::uint32_t>(position) == 0)) {
+                (offset == entry && (step > first || (steep && major_step < 0)) &&
+                    static_cast<std::uint32_t>(position) == 0)) {
                 flush();
                 continue;
             }
             const long along = major_start + step * major_step;
             const long x = steep ? across : along, y = steep ? along : across;
-            if (open && (steep ? x == run.left : y == run.top)) {
+            if (open && (batch_line ? count < 32 : (steep ? x == run.left : y == run.top))) {
                 run = {std::min(run.left, x), std::min(run.top, y), std::max(run.right, x), std::max(run.bottom, y)};
             } else {
                 flush();
                 run = {x, y, x, y};
                 open = true;
+            }
+            if (batch_line) {
+                if (count && previous_across != across) coverage.advances |= 1u << count;
+                ++count;
+                previous_across = across;
             }
         }
         flush();
