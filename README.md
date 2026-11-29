@@ -1,12 +1,12 @@
 # Patrician III Widescreen Renderer
 
-Play in widescreen up to **2560Ã—1440** on Windows. For the GOG and Steam editions of *Patrician III*.
+Play in widescreen up to **2560×1440** on Windows. For the GOG and Steam editions of *Patrician III*.
 
-**[Download the beta](https://github.com/onethree7/patrizier3_d3d11/releases)** Â· [Install](#install) Â· [Settings](#settings) Â· [Update or uninstall](#update-or-uninstall) Â· [Help](#help)
+**[Download the beta](https://github.com/onethree7/patrizier3_d3d11/releases)** · [Install](#install) · [Settings](#settings) · [Update or uninstall](#update-or-uninstall) · [Help](#help)
 
-![GdaÅ„sk in Patrician III at 2560Ã—1440](docs/images/gdansk-2560x1440.jpg)
+![Gdańsk in Patrician III at 2560×1440](docs/images/gdansk-2560x1440.jpg)
 
-*GdaÅ„sk at 2560Ã—1440.* Play in a borderless or resizable window and go beyond the original 50 FPS limit. Some scenes in this beta may still show drawing errors or crashes.
+*Gdańsk at 2560×1440.* Play in a borderless or resizable window and go beyond the original 50 FPS limit. Some scenes in this beta may still show drawing errors or crashes.
 
 ## Install
 
@@ -19,7 +19,7 @@ Play in widescreen up to **2560Ã—1440** on Windows. For the GOG and Steam edi
 <details>
 <summary>Using the P3Modding modloader?</summary>
 
-Before launching, move the modloaderâ€™s `high_res.dll` out of the `mods` folder. The modloader still loads the file if you rename it there.
+Before launching, move the modloader’s `high_res.dll` out of the `mods` folder. The modloader still loads the file if you rename it there.
 
 </details>
 
@@ -27,7 +27,7 @@ Start the game and choose your resolution in the game options. The main menu sta
 
 ## Settings
 
-**For resolution changes, use the in-game options.** Choose **1280Ã—1024**, **1600Ã—900**, **1920Ã—1080**, or **2560Ã—1440**. The game saves your choice for the next launch.
+**For resolution changes, use the in-game options.** Choose **1280×1024**, **1600×900**, **1920×1080**, or **2560×1440**. The game saves your choice for the next launch.
 
 For window and frame-rate settings, open `high_res.ini` in the game folder with Notepad. Under `[display]`, edit the setting you want to change or add it if it is missing, then save the file.
 
@@ -45,13 +45,13 @@ For window and frame-rate settings, open `high_res.ini` in the game folder with 
 | Set NIS sharpness, from 0 to 100 (default 5) | `nis_sharpness=5` |
 | Use the previous presentation filter | `upscaler=present_sharp` |
 
-If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game image when it is enlarged by up to 2Ã—, for example when running the game at 1920Ã—1080 on a 2560Ã—1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2Ã— enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
+If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game image when it is enlarged by up to 2×, for example when running the game at 1920×1080 on a 2560×1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2× enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
 
 You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
 
 ## Update or uninstall
 
-**To update**, close the game and extract the new release ZIP into the same game folder. Keep the backup of your original `ddraw_Dll.dll`. If youâ€™ve changed `high_res.ini`, save a copy before extracting so you can reapply your settings.
+**To update**, close the game and extract the new release ZIP into the same game folder. Keep the backup of your original `ddraw_Dll.dll`. If you’ve changed `high_res.ini`, save a copy before extracting so you can reapply your settings.
 
 <details>
 <summary>Updating from 0.2.x?</summary>
@@ -60,7 +60,7 @@ You can delete the old `wqhd-side-fill` folder inside `renderer-assets`. Keep `r
 
 </details>
 
-**To uninstall**, close the game and copy your backed-up original `ddraw_Dll.dll` back into the game folder. Allow Windows to replace the rendererâ€™s DLL.
+**To uninstall**, close the game and copy your backed-up original `ddraw_Dll.dll` back into the game folder. Allow Windows to replace the renderer’s DLL.
 
 ## Help
 
@@ -70,7 +70,7 @@ The original menus keep their proportions. Choose a widescreen resolution in the
 
 **I use the P3Modding modloader. Which mods conflict?**
 
-Move the modloaderâ€™s `high_res.dll` out of `mods` before starting the game. The `shipyard-details`, `town-hall-details`, and `debug-nav` mods are also incompatible with this renderer.
+Move the modloader’s `high_res.dll` out of `mods` before starting the game. The `shipyard-details`, `town-hall-details`, and `debug-nav` mods are also incompatible with this renderer.
 
 **The game crashed or something looks wrong. How do I report it?**
 
@@ -80,12 +80,12 @@ Include your game edition, renderer version, graphics card, screen resolution, a
 
 ## For developers
 
-The renderer replaces `ddraw_Dll.dll`, the gameâ€™s graphics library. It exposes the original 180 SGL entry points and draws through Direct3D 11. Widescreen support adjusts the gameâ€™s resolution handling in memory. The executable on disk stays unchanged.
+The renderer replaces `ddraw_Dll.dll`, the game’s graphics library. It exposes the original 180 SGL entry points and draws through Direct3D 11. Widescreen support adjusts the game’s resolution handling in memory. The executable on disk stays unchanged.
 
 <details>
 <summary><strong>Build and run the tests</strong></summary>
 
-Youâ€™ll need Windows, Visual Studio 2022 with the C++ desktop workload, x86 tools and a Windows SDK, CMake 3.25 or newer, and Node.js.
+You’ll need Windows, Visual Studio 2022 with the C++ desktop workload, x86 tools and a Windows SDK, CMake 3.25 or newer, and Node.js.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
