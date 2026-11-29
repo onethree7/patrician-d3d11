@@ -21,10 +21,10 @@ struct DisplayConfig {
     // [display] vsync: 1 (default) waits for vertical blank; 0 presents without waiting and permits tearing
     // when supported by the system.
     bool vsync = true;
-    // [display] show_fps=1 draws frame rate and frame times into the top-left corner.
-    bool show_fps = false;
+    // [display] show_fps: 0 off, 1 frame rate, 2 detailed frame statistics.
+    unsigned show_fps = 0;
     Upscaler upscaler = Upscaler::Nis;
-    unsigned nis_sharpness = 10;
+    unsigned nis_sharpness = 5;
 };
 
 bool is_supported_display_size(DisplaySize size) noexcept;

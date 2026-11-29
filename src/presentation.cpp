@@ -323,7 +323,7 @@ void Presentation::close() noexcept {
     vsync_ = true;
     allow_tearing_ = false;
     upscaler_ = Upscaler::PresentSharp;
-    show_fps_ = false;
+    show_fps_ = 0;
     fps_overlay_.reset();
 }
 
@@ -547,7 +547,7 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
 HRESULT Presentation::present(const FrameCounters& counters) noexcept {
     if (!swap_chain_) return E_UNEXPECTED;
     const HRESULT hr = swap_chain_->Present(vsync_ ? 1 : 0, !vsync_ && allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
-    if (SUCCEEDED(hr) && show_fps_) fps_overlay_.frame_presented(counters);
+    if (SUCCEEDED(hr) && show_fps_) fps_overlay_.frame_presented(counters, show_fps_ == 2);
     return hr;
 }
 

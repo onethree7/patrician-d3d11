@@ -26,7 +26,7 @@ struct FrameCounters {
 // and the longest frame of the last half second, measured between presents.
 class FpsOverlay {
 public:
-    void frame_presented(const FrameCounters& counters = {}) noexcept;
+    void frame_presented(const FrameCounters& counters = {}, bool detailed = true) noexcept;
     HRESULT draw(ID3D11Device* device, ID3D11DeviceContext* context, Compositor& compositor,
         ID3D11RenderTargetView* target, UINT target_width, UINT target_height) noexcept;
     void reset() noexcept;
@@ -42,7 +42,7 @@ public:
     static constexpr std::uint32_t foreground = 0xffffff00;
 
 private:
-    void update_text(double fps, double average_ms, double longest_ms) noexcept;
+    void update_text(double fps, double average_ms, double longest_ms, bool detailed) noexcept;
     FrameCounters totals_{};
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_;

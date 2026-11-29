@@ -7,7 +7,7 @@ namespace sgl {
 
 class NisScaler {
 public:
-    HRESULT initialize(ID3D11Device* device, unsigned sharpness = 10) noexcept;
+    HRESULT initialize(ID3D11Device* device, unsigned sharpness = 5) noexcept;
     void reset() noexcept;
     HRESULT upscale(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source,
         UINT source_width, UINT source_height, UINT output_width, UINT output_height,
@@ -22,7 +22,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> output_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> output_view_;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> output_uav_;
-    float sharpness_ = 0.1f;
+    float sharpness_ = 0.05f;
     UINT output_width_ = 0;
     UINT output_height_ = 0;
 };

@@ -318,7 +318,7 @@ int main() {
                 !output_is(configured, resized) || configured.render_size().width != next[0]) return 31;
             if (i == 0) {
                 // The frame statistics overlay is drawn over the presented frame and updates from presents.
-                configured.set_show_fps(true);
+                configured.set_show_fps(2);
                 if (FAILED(configured.draw(context.Get(), compositor, source.Get(), {0, 0, 2, 2},
                     {0, 0, static_cast<float>(next[0]), static_cast<float>(next[1])})) ||
                     read_pixel(device.Get(), context.Get(), configured.back_buffer(), 10, 10) !=
@@ -329,6 +329,14 @@ int main() {
                 }
                 if (configured.fps_overlay().text().find(" fps ") == std::string::npos ||
                     configured.fps_overlay().text().front() == '-') return 36;
+                if (configured.fps_overlay().text().find(" ms ") == std::string::npos) return 48;
+                configured.set_show_fps(1);
+                for (int presented = 0; presented < 4; ++presented) {
+                    if (FAILED(configured.present())) return 49;
+                    Sleep(200);
+                }
+                const auto& fps_text = configured.fps_overlay().text();
+                if (fps_text.find(" fps") == std::string::npos || fps_text.find(" ms") != std::string::npos) return 50;
             }
 
             configured.close();

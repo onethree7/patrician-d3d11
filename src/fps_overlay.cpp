@@ -50,7 +50,7 @@ void FpsOverlay::reset() noexcept {
     totals_ = {};
 }
 
-void FpsOverlay::frame_presented(const FrameCounters& counters) noexcept {
+void FpsOverlay::frame_presented(const FrameCounters& counters, bool detailed) noexcept {
     if (!frequency_) {
         LARGE_INTEGER frequency{};
         QueryPerformanceFrequency(&frequency);
@@ -73,7 +73,7 @@ void FpsOverlay::frame_presented(const FrameCounters& counters) noexcept {
     const long long elapsed = current - window_start_;
     if (frames_ && frequency_ && elapsed * 2 >= frequency_) {
         const double seconds = static_cast<double>(elapsed) / static_cast<double>(frequency_);
-        update_text(frames_ / seconds, seconds * 1000.0 / frames_, longest_ * 1000.0 / static_cast<double>(frequency_));
+        update_text(frames_ / seconds, seconds * 1000.0 / frames_, longest_ * 1000.0 / static_cast<double>(frequency_), detailed);
         window_start_ = current;
         longest_ = 0;
         frames_ = 0;
@@ -81,8 +81,14 @@ void FpsOverlay::frame_presented(const FrameCounters& counters) noexcept {
     }
 }
 
-void FpsOverlay::update_text(double fps, double average_ms, double longest_ms) noexcept {
+void FpsOverlay::update_text(double fps, double average_ms, double longest_ms, bool detailed) noexcept {
     char buffer[max_characters + 1] = {};
+    if (!detailed) {
+        std::snprintf(buffer, sizeof(buffer), "%.0f fps", fps);
+        text_ = buffer;
+        pixels_dirty_ = true;
+        return;
+    }
     const double frames = frames_ ? static_cast<double>(frames_) : 1.0;
     const double tick_ms = frequency_ ? 1000.0 / static_cast<double>(frequency_) / frames : 0.0;
     std::snprintf(buffer, sizeof(buffer), "%.0f fps %.1f ms max %.1f dr %.0f rb %.1f %.1fms up %.1f %.1fms mb %.1f", fps,

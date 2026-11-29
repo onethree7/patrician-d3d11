@@ -32,7 +32,7 @@ public:
     DisplaySize output_size() const noexcept { return {output_width_, output_height_}; }
     DisplayMode display_mode() const noexcept { return mode_; }
     std::optional<unsigned> max_fps() const noexcept { return max_fps_; }
-    void set_show_fps(bool show) noexcept { show_fps_ = show; fps_overlay_.reset(); }
+    void set_show_fps(unsigned show) noexcept { show_fps_ = show; fps_overlay_.reset(); }
     const FpsOverlay& fps_overlay() const noexcept { return fps_overlay_; }
 
 private:
@@ -62,7 +62,7 @@ private:
     std::optional<unsigned> max_fps_;
     bool vsync_ = true;
     bool allow_tearing_ = false;
-    bool show_fps_ = false;
+    unsigned show_fps_ = 0;
     Upscaler upscaler_ = Upscaler::PresentSharp;
     NisScaler nis_scaler_;
     FpsOverlay fps_overlay_;

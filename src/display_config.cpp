@@ -112,7 +112,13 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 }
                 continue;
             } else if (equal_ascii(key, "show_fps")) {
-                if (!read_flag(value, has_show_fps, selected.show_fps, "show_fps")) return false;
+                if (has_show_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                has_show_fps = true;
+                if (value != "0" && value != "1" && value != "2") {
+                    error = "high_res.ini line " + std::to_string(line_number) + ": show_fps must be 0, 1 or 2";
+                    return false;
+                }
+                selected.show_fps = static_cast<unsigned>(value[0] - '0');
                 continue;
             } else if (equal_ascii(key, "vsync")) {
                 if (!read_flag(value, has_vsync, selected.vsync, "vsync")) return false;
