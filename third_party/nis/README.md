@@ -1,0 +1,1 @@
+NVIDIA Image Scaling SDK 1.0.3, from commit `35e13ba316c98eeecf16f37eae70ce88019911f6` of https://github.com/NVIDIAGameWorks/NVIDIAImageScaling. The included source files and LICENSE contain the MIT license notice. Include LICENSE with binary distributions.

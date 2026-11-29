@@ -3,10 +3,20 @@
 
 #include <algorithm>
 #include <commctrl.h>
+#include <cstdio>
+#include <dxgi1_5.h>
 
 using Microsoft::WRL::ComPtr;
 
 namespace {
+
+void report_nis_fallback(const char* stage, HRESULT hr) noexcept {
+    char message[160] = {};
+    std::snprintf(message, sizeof(message),
+        "NVIDIA Image Scaling %s failed (0x%08lX); using PresentSharp.\n",
+        stage, static_cast<unsigned long>(hr));
+    OutputDebugStringA(message);
+}
 
 HRESULT size_window_to_monitor(HWND window, RECT& output_rect) noexcept {
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
@@ -179,7 +189,12 @@ namespace sgl {
 HRESULT Presentation::initialize_configured(ID3D11Device* device, HWND window, const std::filesystem::path& path, std::string& error) {
     DisplayConfig config{};
     if (!display_config(window, path, config, error)) return E_INVALIDARG;
-    const HRESULT hr = initialize(device, window, config.size.width, config.size.height, config.mode);
+    HRESULT hr = initialize(device, window, config.size.width, config.size.height, config.mode);
+    if (SUCCEEDED(hr) && config.upscaler == Upscaler::Nis) {
+        const HRESULT nis_result = nis_scaler_.initialize(device, config.nis_sharpness);
+        if (SUCCEEDED(nis_result)) upscaler_ = Upscaler::Nis;
+        else report_nis_fallback("initialization", nis_result);
+    }
     if (SUCCEEDED(hr)) {
         max_fps_ = config.max_fps;
         vsync_ = config.vsync;
@@ -290,9 +305,14 @@ void Presentation::close() noexcept {
     original_window_state_saved_ = false;
     window_ = nullptr;
     output_rect_ = {};
+    ComPtr<ID3D11DeviceContext> context;
+    if (device_ && swap_chain_) device_->GetImmediateContext(&context);
+    if (context) context->OMSetRenderTargets(0, nullptr, nullptr);
     target_.Reset();
     back_buffer_.Reset();
+    nis_scaler_.reset();
     swap_chain_.Reset();
+    if (context) context->Flush();
     device_.Reset();
     render_width_ = render_height_ = output_width_ = output_height_ = 0;
     original_style_ = original_extended_style_ = 0;
@@ -301,6 +321,8 @@ void Presentation::close() noexcept {
     window_change_in_progress_ = false;
     max_fps_.reset();
     vsync_ = true;
+    allow_tearing_ = false;
+    upscaler_ = Upscaler::PresentSharp;
     show_fps_ = false;
     fps_overlay_.reset();
 }
@@ -347,16 +369,26 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
     ComPtr<IDXGIFactory> factory;
     hr = adapter->GetParent(IID_PPV_ARGS(&factory));
     if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
+    BOOL tearing_supported = FALSE;
+    ComPtr<IDXGIFactory5> factory5;
+    if (SUCCEEDED(factory.As(&factory5)) &&
+        FAILED(factory5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing_supported,
+            sizeof(tearing_supported)))) tearing_supported = FALSE;
     DXGI_SWAP_CHAIN_DESC desc = {};
     desc.BufferDesc.Width = static_cast<UINT>(client_width);
     desc.BufferDesc.Height = static_cast<UINT>(client_height);
     desc.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = 1;
+    desc.BufferCount = tearing_supported ? 2 : 1;
     desc.OutputWindow = window;
     desc.Windowed = TRUE;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    desc.SwapEffect = tearing_supported ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD;
+    desc.Flags = tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    if (tearing_supported) {
+        hr = factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
+        if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
+    }
     ComPtr<IDXGISwapChain> chain;
     hr = factory->CreateSwapChain(device, &desc, &chain);
     if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
@@ -381,6 +413,7 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
         SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     device_ = device;
     swap_chain_ = chain;
+    allow_tearing_ = tearing_supported != FALSE;
     back_buffer_ = back_buffer;
     target_ = target;
     render_width_ = width;
@@ -442,13 +475,14 @@ HRESULT Presentation::sync_windowed_buffers() noexcept {
     context->OMSetRenderTargets(0, nullptr, nullptr);
     target_.Reset();
     back_buffer_.Reset();
-    HRESULT hr = swap_chain_->ResizeBuffers(1, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+    HRESULT hr = swap_chain_->ResizeBuffers(0, width, height, DXGI_FORMAT_B8G8R8A8_UNORM,
+        allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (SUCCEEDED(hr)) hr = create_back_buffer();
     if (FAILED(hr)) {
         target_.Reset();
         back_buffer_.Reset();
-        const HRESULT rollback = swap_chain_->ResizeBuffers(1, previous_width, previous_height,
-            DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+        const HRESULT rollback = swap_chain_->ResizeBuffers(0, previous_width, previous_height,
+            DXGI_FORMAT_B8G8R8A8_UNORM, allow_tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
         const HRESULT restored = FAILED(rollback) ? rollback : create_back_buffer();
         return FAILED(restored) ? restored : hr;
     }
@@ -473,16 +507,46 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
         return E_INVALIDARG;
     const float clear[] = {0, 0, 0, 1};
     context->ClearRenderTargetView(target_.Get(), clear);
-    const HRESULT hr = compositor.copy(context, target_.Get(), source, output_width_, output_height_, source_rect,
-        transform.map(render_rect),
-        {0, 0, static_cast<LONG>(output_width_), static_cast<LONG>(output_height_)}, Sampling::PresentSharp);
+    Rect destination = transform.map(render_rect);
+    ID3D11ShaderResourceView* presentation_source = source;
+    Sampling sampling = Sampling::PresentSharp;
+    RECT bounds{};
+    if (upscaler_ == Upscaler::Nis && transform.scale > 1.0 && transform.scale <= 2.0 &&
+        source_rect.left == 0 && source_rect.top == 0 && source_rect.right == render_width_ &&
+        source_rect.bottom == render_height_ && render_rect.left == 0 && render_rect.top == 0 &&
+        render_rect.right == render_width_ && render_rect.bottom == render_height_ &&
+        transform.map_clip({0, 0, static_cast<LONG>(render_width_), static_cast<LONG>(render_height_)}, bounds)) {
+        const UINT width = static_cast<UINT>(bounds.right - bounds.left);
+        const UINT height = static_cast<UINT>(bounds.bottom - bounds.top);
+        if (width >= render_width_ && height >= render_height_ &&
+            width <= render_width_ * 2 && height <= render_height_ * 2) {
+            ID3D11ShaderResourceView* empty = nullptr;
+            context->PSSetShaderResources(0, 1, &empty);
+            HRESULT hr = nis_scaler_.upscale(context, source, render_width_, render_height_, width, height,
+                &presentation_source);
+            if (FAILED(hr)) {
+                const HRESULT removed = device_->GetDeviceRemovedReason();
+                if (FAILED(removed)) return removed;
+                report_nis_fallback("scaling", hr);
+                nis_scaler_.reset();
+                upscaler_ = Upscaler::PresentSharp;
+            } else {
+                source_rect = {0, 0, static_cast<float>(width), static_cast<float>(height)};
+                destination = {static_cast<float>(bounds.left), static_cast<float>(bounds.top),
+                    static_cast<float>(bounds.right), static_cast<float>(bounds.bottom)};
+                sampling = Sampling::Center;
+            }
+        }
+    }
+    const HRESULT hr = compositor.copy(context, target_.Get(), presentation_source, output_width_, output_height_,
+        source_rect, destination, {0, 0, static_cast<LONG>(output_width_), static_cast<LONG>(output_height_)}, sampling);
     if (FAILED(hr) || !show_fps_) return hr;
     return fps_overlay_.draw(device_.Get(), context, compositor, target_.Get(), output_width_, output_height_);
 }
 
 HRESULT Presentation::present(const FrameCounters& counters) noexcept {
     if (!swap_chain_) return E_UNEXPECTED;
-    const HRESULT hr = swap_chain_->Present(vsync_ ? 1 : 0, 0);
+    const HRESULT hr = swap_chain_->Present(vsync_ ? 1 : 0, !vsync_ && allow_tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
     if (SUCCEEDED(hr) && show_fps_) fps_overlay_.frame_presented(counters);
     return hr;
 }

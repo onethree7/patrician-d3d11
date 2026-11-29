@@ -29,7 +29,7 @@ Start the game and choose your resolution in the game options. The main menu sta
 
 **For resolution changes, use the in-game options.** Choose **1280×1024**, **1600×900**, **1920×1080**, or **2560×1440**. The game saves your choice for the next launch.
 
-For window and frame-rate settings, open `high_res.ini` in the game folder with Notepad. Find the setting you want to change under `[display]`, edit its value, and save the file.
+For window and frame-rate settings, open `high_res.ini` in the game folder with Notepad. Under `[display]`, edit the setting you want to change or add it if it is missing, then save the file.
 
 | What you want | What to put in `high_res.ini` |
 |---|---|
@@ -40,8 +40,13 @@ For window and frame-rate settings, open `high_res.ini` in the game folder with 
 | Don't wait for the screen refresh, so only `max_fps` limits the frame rate | `vsync=0` |
 | Show the frame counter in the top-left corner | `show_fps=1` |
 | Hide the frame counter | `show_fps=0` |
+| Use NVIDIA Image Scaling when the game image is enlarged (default) | `upscaler=nis` |
+| Set NIS sharpness, from 0 to 100 (default 10) | `nis_sharpness=10` |
+| Use the previous presentation filter | `upscaler=present_sharp` |
 
-You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. In a window, Windows still shows at most one frame per screen refresh with `vsync=0`; with `vsync=0` and `max_fps=0` nothing limits the frame rate.
+NIS scales the finished game image when it is enlarged by up to 2×, for example when running the game at 1920×1080 on a 2560×1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2× enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
+
+You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
 
 ## Update or uninstall
 
@@ -100,6 +105,6 @@ node tests/run-sweep.mjs build\Release\sgl_sweep_oracle.exe "<game folder>" buil
 
 ## License
 
-The source code is licensed under the [Apache License 2.0](LICENSE).
+The project source code is licensed under the [Apache License 2.0](LICENSE). The NVIDIA Image Scaling SDK files in `third_party/nis` use the [MIT license](third_party/nis/LICENSE); include that notice when distributing a renderer binary.
 
 The fast-forward maps in `assets\` are derived from the *Patrician III* map and are excluded from that license. *Patrician III* is a trademark of its respective owners. This project is independent of them.

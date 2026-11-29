@@ -690,7 +690,11 @@ HRESULT SurfaceRenderer::set_screen_size(DisplaySize size) noexcept {
     return presentation_.set_render_size(size.width, size.height);
 }
 
-void SurfaceRenderer::close_screen() noexcept { presentation_.close(); }
+void SurfaceRenderer::close_screen() noexcept {
+    presentation_.close();
+    bound_target_ = nullptr;
+    compositor_.invalidate_renderer_bindings();
+}
 
 void SurfaceRenderer::shutdown() noexcept {
     pending_.clear();

@@ -3,6 +3,7 @@
 #include "compositor.hpp"
 #include "display_config.hpp"
 #include "fps_overlay.hpp"
+#include "nis_scaler.hpp"
 #include <dxgi.h>
 
 namespace sgl {
@@ -60,7 +61,10 @@ private:
     int revealed_cursor_count_ = 0;
     std::optional<unsigned> max_fps_;
     bool vsync_ = true;
+    bool allow_tearing_ = false;
     bool show_fps_ = false;
+    Upscaler upscaler_ = Upscaler::PresentSharp;
+    NisScaler nis_scaler_;
     FpsOverlay fps_overlay_;
 };
 

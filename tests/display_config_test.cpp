@@ -31,7 +31,8 @@ int main() {
             "\nheight=" + std::to_string(resolution[1]) + "\n";
         if (!write(configuration.c_str()) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
             config.size.width != resolution[0] || config.size.height != resolution[1] ||
-            config.mode != sgl::DisplayMode::Borderless) return 2;
+            config.mode != sgl::DisplayMode::Borderless || config.upscaler != sgl::Upscaler::Nis ||
+            config.nis_sharpness != 10) return 2;
     }
     for (const char* invalid : {"[display]\nwidth=800\nheight=600\n", "[display]\nwidth=1024\nheight=768\n",
         "[display]\nwidth=1920\n", "[display]\nwidth=1920\nheight=1081\n",
@@ -56,6 +57,33 @@ int main() {
     if (!write("[display]\nwidth=1920\nheight=1080\nvsync=0\n") ||
         !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, error) ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.vsync) return 28;
+    if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=nis\n") ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.upscaler != sgl::Upscaler::Nis ||
+        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, error) ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.upscaler != sgl::Upscaler::Nis)
+        return 29;
+    if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=unknown\n") ||
+        sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 30;
+    if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=nis\nupscaler=present_sharp\n") ||
+        sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 31;
+    for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 4>{{
+        {"[display]\nwidth=1920\nheight=1080\n", 10u},
+        {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=0\n", 0u},
+        {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=37\n", 37u},
+        {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=100\n", 100u}}}) {
+        if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
+            config.nis_sharpness != expected ||
+            !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, error) ||
+            !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != expected) return 32;
+    }
+    for (const char* invalid : {"101", "-1", "1.5", "", "20 # comment"}) {
+        const auto text = std::string("[display]\nwidth=1920\nheight=1080\nnis_sharpness=") + invalid + "\n";
+        if (!write(text.c_str()) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 33;
+    }
+    if (!write("[display]\nwidth=1920\nheight=1080\nnis_sharpness=20\nnis_sharpness=20\n") ||
+        sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 34;
+    if (!write("# comment\n[display]\nwidth=1920\nheight=1080\n #nis_sharpness=100\n") ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != 10) return 35;
     if (!write("[display]\nwidth=1920\nheight=1080\nshow_fps=1\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.show_fps) return 25;
     for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 3>{{
@@ -111,6 +139,33 @@ int main() {
             output_size.width != static_cast<UINT>(output_monitor.rcMonitor.right - output_monitor.rcMonitor.left) ||
             output_size.height != static_cast<UINT>(output_monitor.rcMonitor.bottom - output_monitor.rcMonitor.top) ||
             desc.Width != output_size.width || desc.Height != output_size.height) return 9;
+    }
+    // Feature level 10 cannot create the NIS shader; presentation must still work.
+    {
+        const D3D_FEATURE_LEVEL requested = D3D_FEATURE_LEVEL_10_0;
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &requested, 1,
+            D3D11_SDK_VERSION, &device, nullptr, &context))) return 36;
+        sgl::NisScaler nis;
+        if (SUCCEEDED(nis.initialize(device.Get()))) return 37;
+        sgl::Presentation presentation;
+        if (FAILED(presentation.initialize_configured(device.Get(), window, path, error))) return 38;
+        sgl::Compositor compositor;
+        if (FAILED(compositor.initialize(device.Get()))) return 39;
+        const unsigned pixel = 0xff123456;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const D3D11_SUBRESOURCE_DATA data{&pixel, sizeof(pixel), 0};
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> source;
+        if (FAILED(device->CreateTexture2D(&desc, &data, &texture)) ||
+            FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &source)) ||
+            FAILED(presentation.draw(context.Get(), compositor, source.Get(), {0, 0, 1, 1}, {0, 0, 1920, 1080})) ||
+            FAILED(presentation.present())) return 40;
     }
     const LONG_PTR prior_style = GetWindowLongPtrW(window, GWL_STYLE);
     if (!write("[display]\nwidth=1280\nheight=1024\nmode=windowed\n")) return 22;

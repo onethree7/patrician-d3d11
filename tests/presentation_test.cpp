@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
 #include <string>
 #include <commctrl.h>
 
@@ -140,7 +143,7 @@ int main() {
         desc.MipLevels = desc.ArraySize = 1;
         desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         const D3D11_SUBRESOURCE_DATA data = {pixels.data(), 8, 0};
         ComPtr<ID3D11Texture2D> source_texture;
@@ -177,7 +180,18 @@ int main() {
             (transform.offset_y == 0.0 || sample(static_cast<UINT>(monitor_width / 2), 0) == 0xff000000);
         context->Unmap(staging.Get(), 0);
         if (!matches) return 9;
-        if (FAILED(presentation.present())) return 10;
+        for (std::uint32_t frame = 0; frame < 3; ++frame) {
+            if (FAILED(presentation.present())) return 10;
+            const std::uint32_t color = 0xff102030u + frame * 0x000b0907u;
+            const std::array<std::uint32_t, 4> next_pixels = {color, color, color, color};
+            context->UpdateSubresource(source_texture.Get(), 0, nullptr, next_pixels.data(), 8, 0);
+            if (FAILED(presentation.draw(context.Get(), compositor, source.Get(), {0, 0, 2, 2}, {0, 0, 8, 8})))
+                return 37;
+            if (read_pixel(device.Get(), context.Get(), presentation.back_buffer(),
+                static_cast<UINT>(monitor_width / 2), static_cast<UINT>(monitor_height / 2)) != color)
+                return 38;
+        }
+        context->UpdateSubresource(source_texture.Get(), 0, nullptr, pixels.data(), 8, 0);
         presentation.close();
         RECT released_client = {};
         if (!SetWindowPos(window, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW) ||
@@ -194,6 +208,64 @@ int main() {
             if (selected.width != size[0] || selected.height != size[1] ||
                 output.width != static_cast<UINT>(monitor_width) || output.height != static_cast<UINT>(monitor_height) ||
                 actual.Width != output.width || actual.Height != output.height) return 12;
+        }
+        // Check the configured scaler through the complete presentation path on a 1440p display.
+        if (monitor_width == 2560 && monitor_height == 1440) {
+            wchar_t directory[MAX_PATH] = {}, filename[MAX_PATH] = {};
+            if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"p3d", 0, filename)) return 39;
+            const std::filesystem::path config_path(filename);
+            struct RemoveFile {
+                std::filesystem::path path;
+                ~RemoveFile() { std::error_code error; std::filesystem::remove(path, error); }
+            } remove_file{config_path};
+            {
+                std::ofstream config_file(config_path, std::ios::binary | std::ios::trunc);
+                config_file << "[display]\nwidth=1920\nheight=1080\nupscaler=nis\n";
+                if (!config_file) return 39;
+            }
+            std::vector<std::uint32_t> pattern(1920 * 1080);
+            for (UINT y = 0; y < 1080; ++y) {
+                for (UINT x = 0; x < 1920; ++x) {
+                    pattern[static_cast<std::size_t>(y) * 1920 + x] =
+                        ((x / 3 + y / 5) % 2) ? 0xffe0b040u : 0xff203060u;
+                }
+            }
+            D3D11_TEXTURE2D_DESC pattern_desc = {};
+            pattern_desc.Width = 1920;
+            pattern_desc.Height = 1080;
+            pattern_desc.MipLevels = pattern_desc.ArraySize = 1;
+            pattern_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            pattern_desc.SampleDesc.Count = 1;
+            pattern_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            const D3D11_SUBRESOURCE_DATA pattern_data{pattern.data(), 1920 * 4, 0};
+            ComPtr<ID3D11Texture2D> pattern_texture;
+            ComPtr<ID3D11ShaderResourceView> pattern_view;
+            if (FAILED(device->CreateTexture2D(&pattern_desc, &pattern_data, &pattern_texture)) ||
+                FAILED(device->CreateShaderResourceView(pattern_texture.Get(), nullptr, &pattern_view))) return 40;
+            const sgl::Rect whole{0, 0, 1920, 1080};
+            sgl::Presentation sharp;
+            if (FAILED(sharp.initialize(device.Get(), window, 1920, 1080)) ||
+                FAILED(sharp.draw(context.Get(), compositor, pattern_view.Get(), whole, whole))) return 41;
+            const auto baseline = read_pixel(device.Get(), context.Get(), sharp.back_buffer(), 1001, 1001);
+            sharp.close();
+            sgl::Presentation nis;
+            std::string config_error;
+            const HRESULT configured = nis.initialize_configured(device.Get(), window, config_path, config_error);
+            if (FAILED(configured) || FAILED(nis.draw(context.Get(), compositor, pattern_view.Get(), whole, whole))) return 42;
+            const auto filtered = read_pixel(device.Get(), context.Get(), nis.back_buffer(), 1001, 1001);
+            if (filtered == baseline || filtered == 0 || baseline == 0) return 43;
+            if (FAILED(nis.present()) || FAILED(nis.draw(context.Get(), compositor, pattern_view.Get(), whole, whole)) ||
+                read_pixel(device.Get(), context.Get(), nis.back_buffer(), 1001, 1001) != filtered) return 44;
+            nis.close();
+            {
+                std::ofstream config_file(config_path, std::ios::binary | std::ios::trunc);
+                config_file << "[display]\nwidth=1920\nheight=1080\nupscaler=nis\nnis_sharpness=100\n";
+                if (!config_file) return 45;
+            }
+            if (FAILED(nis.initialize_configured(device.Get(), window, config_path, config_error)) ||
+                FAILED(nis.draw(context.Get(), compositor, pattern_view.Get(), whole, whole))) return 46;
+            if (read_pixel(device.Get(), context.Get(), nis.back_buffer(), 1001, 1001) == filtered) return 47;
+            nis.close();
         }
         constexpr std::array<std::array<UINT, 2>, 4> resolutions = {{
             {1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}
