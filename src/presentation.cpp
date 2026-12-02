@@ -318,6 +318,9 @@ void Presentation::close() noexcept {
     back_buffer_.Reset();
     game_frame_.Reset();
     region_copies_ = {};
+    margin_vertex_shader_.Reset();
+    margin_pixel_shader_.Reset();
+    margin_constants_.Reset();
     nis_scaler_.reset();
     swap_chain_.Reset();
     if (context) context->Flush();
