@@ -548,10 +548,10 @@ HRESULT Presentation::copy_region(ID3D11DeviceContext* context, ID3D11ShaderReso
 
 namespace {
 // Over an enlarged window (dest: its output pixels; source: its game surface pixels), draws the view at native size
-// (render = output - offset) where the window covers nothing, outside the window's own place.
+// (render = output - offset) outside the window's shape (memory_texture: window coverage) and its own place.
 constexpr char margin_shader[] = R"(
 Texture2D<float4> surface : register(t0);
-Texture2D<float4> coverage : register(t1);
+Texture2D<float4> shape : register(t1);
 cbuffer Margins : register(b0) { int4 dest; int4 source; int4 offset; };
 float4 vertex_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((id << 1) & 2, id & 2);
@@ -561,7 +561,7 @@ float4 pixel_main(float4 position : SV_Position) : SV_Target {
     int2 pixel = int2(position.xy);
     int2 size = source.zw - source.xy;
     int2 texel = clamp(int2((float2(pixel - dest.xy) + 0.5) * float2(size) / float2(dest.zw - dest.xy)), int2(0, 0), size - 1);
-    if (any(coverage.Load(int3(source.xy + texel, 0)) != 0)) discard;
+    if (shape.Load(int3(source.xy + texel, 0)).a > 0.5) discard;
     int2 view = pixel - offset.xy;
     if (all(view >= source.xy) && all(view < source.zw)) discard;
     return float4(surface.Load(int3(view, 0)).rgb, 1);

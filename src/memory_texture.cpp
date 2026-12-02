@@ -1414,10 +1414,17 @@ extern "C" void __cdecl sgl_ShotDown() {
 // covers nothing. The window list is refreshed at the first screen draw of a frame and at every large draw outside
 // the known windows, such as the background a newly opened window draws first. A window counts as covered only when
 // it drew in the frame it was found in; one found without drawing was drawn before and is enlarged whole.
+// Windows also draw soft shadows over the view and soft text over themselves. The window's shape (window_shape, opaque
+// where it is window) is therefore what is not reached from the rectangle's edge through pixels the window drew less
+// than opaquely; it is worked out on the CPU when a window has drawn, and again after draws near its edge.
 enum class Coverage : std::uint8_t { Pending, Covered, Unknown };
 static void* window_coverage = nullptr;
+static void* window_shape = nullptr;
 static std::array<RECT, sgl::max_present_windows> coverage_windows{};
 static std::array<Coverage, sgl::max_present_windows> coverage_states{};
+static std::array<bool, sgl::max_present_windows> coverage_shape_stale{};
+constexpr LONG shape_edge_band = 24;
+constexpr std::uint8_t opaque_alpha = 230;
 static std::size_t coverage_window_count = 0;
 static bool coverage_windows_current = false;
 
@@ -1425,6 +1432,75 @@ static Texture* coverage_texture() {
     if (!window_coverage) return nullptr;
     const auto found = textures.find(window_coverage);
     return found == textures.end() ? nullptr : found->second.get();
+}
+
+static Texture* shape_texture() {
+    if (!window_shape) return nullptr;
+    const auto found = textures.find(window_shape);
+    return found == textures.end() ? nullptr : found->second.get();
+}
+
+// Replaces a coverage texture (coverage or shape) with a new one of the given size; false when none could be made.
+static bool make_coverage_texture(void*& handle, sgl::DisplaySize size) {
+    if (handle) {
+        surface_renderer.forget(handle);
+        textures.erase(handle);
+        ++textures_generation;
+        handle = nullptr;
+    }
+    if (size.width > 0xffff || size.height > 0xffff) return false;
+    auto texture = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
+    if (!texture) return false;
+    void* created = texture->header.data();
+    try { textures.emplace(created, std::move(texture)); }
+    catch (const std::bad_alloc&) { return false; }
+    handle = created;
+    return true;
+}
+
+// Works out a covered window's shape from its coverage (see above) and uploads it.
+static void update_window_shape(std::size_t index) {
+    Texture* const coverage = coverage_texture();
+    Texture* const shape = shape_texture();
+    if (!coverage || !shape) return;
+    RECT area = coverage_windows[index];
+    if (!intersect_with(area, {0, 0, static_cast<LONG>(coverage->image.width), static_cast<LONG>(coverage->image.height)}))
+        return;
+    if (FAILED(surface_renderer.synchronize_region_to_cpu(window_coverage, coverage->image, area))) return;
+    const auto width = static_cast<std::size_t>(area.right - area.left);
+    const auto height = static_cast<std::size_t>(area.bottom - area.top);
+    const auto alpha = [&](std::size_t x, std::size_t y) {
+        return coverage->image.pixels[(area.top + y) * coverage->image.pitch + (area.left + x) * 4 + 3];
+    };
+    static std::vector<std::uint8_t> outside;
+    static std::vector<std::uint32_t> queue;
+    try {
+        outside.assign(width * height, 0);
+        queue.clear();
+        const auto seed = [&](std::size_t x, std::size_t y) {
+            const std::size_t at = y * width + x;
+            if (outside[at] || alpha(x, y) >= opaque_alpha) return;
+            outside[at] = 1;
+            queue.push_back(static_cast<std::uint32_t>(at));
+        };
+        for (std::size_t x = 0; x < width; ++x) { seed(x, 0); seed(x, height - 1); }
+        for (std::size_t y = 0; y < height; ++y) { seed(0, y); seed(width - 1, y); }
+        for (std::size_t next = 0; next < queue.size(); ++next) {
+            const std::size_t x = queue[next] % width, y = queue[next] / width;
+            if (x > 0) seed(x - 1, y);
+            if (x + 1 < width) seed(x + 1, y);
+            if (y > 0) seed(x, y - 1);
+            if (y + 1 < height) seed(x, y + 1);
+        }
+    } catch (const std::bad_alloc&) { return; }
+    for (std::size_t y = 0; y < height; ++y) {
+        auto* row = shape->image.pixels.data() + (area.top + y) * shape->image.pitch + static_cast<std::size_t>(area.left) * 4;
+        for (std::size_t x = 0; x < width; ++x) {
+            const std::uint32_t value = outside[y * width + x] ? 0u : 0xffffffffu;
+            std::memcpy(row + x * 4, &value, sizeof(value));
+        }
+    }
+    surface_renderer.upload_region(window_shape, shape->image, area);
 }
 
 static void refresh_coverage_windows() {
@@ -1436,36 +1512,27 @@ static void refresh_coverage_windows() {
         static_cast<unsigned>(view_state.logical_height) == render.height;
     if (surface_renderer.ui_scale() > 1 && game_view && !full_screen_view) count = sgl::visible_game_windows(windows);
     Texture* coverage = coverage_texture();
-    if (count && (!coverage || coverage->image.width != render.width || coverage->image.height != render.height)) {
-        if (coverage) {
-            surface_renderer.forget(window_coverage);
-            textures.erase(window_coverage);
-            ++textures_generation;
-        }
-        window_coverage = nullptr;
+    if (count && (!coverage || !shape_texture() || coverage->image.width != render.width ||
+            coverage->image.height != render.height)) {
         coverage_window_count = 0;
-        coverage = nullptr;
-        if (render.width <= 0xffff && render.height <= 0xffff) {
-            if (auto texture = make_memory_texture(static_cast<std::uint16_t>(render.width),
-                    static_cast<std::uint16_t>(render.height), 0)) {
-                void* handle = texture->header.data();
-                try {
-                    coverage = textures.emplace(handle, std::move(texture)).first->second.get();
-                    window_coverage = handle;
-                } catch (const std::bad_alloc&) {}
-            }
-        }
+        coverage = make_coverage_texture(window_coverage, render) && make_coverage_texture(window_shape, render)
+            ? coverage_texture() : nullptr;
     }
     if (!coverage) count = 0;
     std::array<Coverage, sgl::max_present_windows> states{};
+    std::array<bool, sgl::max_present_windows> stale{};
     for (std::size_t index = 0; index < count; ++index) {
         bool known = false;
         for (std::size_t old = 0; old < coverage_window_count && !known; ++old) {
             known = EqualRect(&windows[index], &coverage_windows[old]) != FALSE;
-            if (known) states[index] = coverage_states[old];
+            if (known) {
+                states[index] = coverage_states[old];
+                stale[index] = coverage_shape_stale[old];
+            }
         }
         if (known) continue;
         states[index] = Coverage::Pending;
+        stale[index] = true;
         RECT area = windows[index];
         if (!intersect_with(area, {0, 0, static_cast<LONG>(coverage->image.width),
             static_cast<LONG>(coverage->image.height)})) continue;
@@ -1476,6 +1543,7 @@ static void refresh_coverage_windows() {
     }
     coverage_windows = windows;
     coverage_states = states;
+    coverage_shape_stale = stale;
     coverage_window_count = count;
 }
 
@@ -1501,6 +1569,10 @@ template <typename Draw> static void cover_windows(const RECT& clip, Draw&& draw
         RECT part = clip;
         if (!intersect_with(part, coverage_windows[index])) continue;
         if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Covered;
+        const RECT& window = coverage_windows[index];
+        if (part.left < window.left + shape_edge_band || part.top < window.top + shape_edge_band ||
+            part.right > window.right - shape_edge_band || part.bottom > window.bottom - shape_edge_band)
+            coverage_shape_stale[index] = true;
         draw(part);
     }
 }
@@ -1633,12 +1705,17 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     const sgl::PresentFrame frame = present_frame(true);
     const auto cursor = std::exchange(deferred_cursor, std::nullopt);
     sgl::CoverageSource coverage;
-    if (Texture* const covered = coverage_window_count ? coverage_texture() : nullptr) {
-        coverage.id = window_coverage;
-        coverage.image = &covered->image;
+    if (Texture* const shaped = coverage_window_count ? shape_texture() : nullptr) {
+        coverage.id = window_shape;
+        coverage.image = &shaped->image;
         for (std::size_t index = 0; index < coverage_window_count; ++index) {
             if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Unknown;
-            if (coverage_states[index] == Coverage::Covered) coverage.windows[coverage.count++] = coverage_windows[index];
+            if (coverage_states[index] != Coverage::Covered) continue;
+            if (coverage_shape_stale[index]) {
+                update_window_shape(index);
+                coverage_shape_stale[index] = false;
+            }
+            coverage.windows[coverage.count++] = coverage_windows[index];
         }
     }
     // The next frame looks up its windows again at its first screen draw.
