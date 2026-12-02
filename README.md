@@ -44,10 +44,15 @@ For window and frame-rate settings, open `high_res.ini` in the game folder with 
 | Use NVIDIA Image Scaling when the game image is enlarged (default) | `upscaler=nis` |
 | Set NIS sharpness, from 0 to 100 (default 5) | `nis_sharpness=5` |
 | Use the previous presentation filter | `upscaler=present_sharp` |
+| At 2560x1440, show the sidebar, top bar and game windows at double size | `ui_scale=2` |
 
 If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game image when it is enlarged by up to 2×, for example when running the game at 1920×1080 on a 2560×1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2× enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
 
 You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
+
+With `ui_scale=2`, the city and sea views stay at native 2560x1440, while the sidebar, the top bar and the game windows (building pictures, notifications, letters) are shown at twice their size, about as large as at 1280x720. Where a window has transparent or ragged edges, the live view shows through at native size. The setting only takes effect on displays at least 1200 pixels tall, so at 2560x1440 among the supported resolutions. Tooltips and ticker texts stay at native size. The default `ui_scale=1` keeps the normal interface. [More screenshots](docs/images/ui-scale/README.md)
+
+![Lübeck shipyard with ui_scale=2](docs/images/ui-scale/02-luebeck-shipyard.jpg)
 
 ## Update or uninstall
 
