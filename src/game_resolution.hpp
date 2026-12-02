@@ -2,6 +2,8 @@
 
 #include "display_config.hpp"
 #include "image_decoder.hpp"
+#include "present_layout.hpp"
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -36,6 +38,9 @@ DisplayApplyResult apply_options_display_resolution(std::string& error);
 DisplaySize current_game_resolution() noexcept;
 DisplaySize fast_forward_map_source_size() noexcept;
 void set_fast_forward_map_source_size(DisplaySize size) noexcept;
+// The game's visible windows (dialogs, notifications, building pictures) inside the city or sea view, as game
+// screen rectangles in drawing order; at most windows.size(). Windows nested in another are left out.
+std::size_t visible_game_windows(std::array<RECT, max_present_windows>& windows) noexcept;
 void adapt_game_chrome(const char* name, DecodedImage& image);
 void adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize size);
 }

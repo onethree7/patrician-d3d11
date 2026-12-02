@@ -1413,10 +1413,14 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     // Classic menus keep their own logical screen; only game views at the render size have the sidebar.
     const bool game_view = static_cast<unsigned>(view_state.logical_width) == render_size.width &&
         static_cast<unsigned>(view_state.logical_height) == render_size.height;
-    const auto view = !game_view ? sgl::PresentView::Uniform :
+    sgl::PresentFrame frame;
+    frame.view = !game_view ? sgl::PresentView::Menu :
         full_screen_view ? sgl::PresentView::Fill : sgl::PresentView::ScaledSidebar;
-    if (FAILED(surface_renderer.present(screen->display, output.image, view))) sgl::unimplemented("sgl_SwapBuffer D3D11");
-    sgl::set_mouse_input_layout(view, surface_renderer.ui_scale());
+    frame.logical = {static_cast<unsigned>(view_state.logical_width), static_cast<unsigned>(view_state.logical_height)};
+    if (frame.view == sgl::PresentView::ScaledSidebar && surface_renderer.ui_scale() > 1)
+        frame.window_count = sgl::visible_game_windows(frame.windows);
+    if (FAILED(surface_renderer.present(screen->display, output.image, frame))) sgl::unimplemented("sgl_SwapBuffer D3D11");
+    sgl::set_mouse_input_layout(frame, surface_renderer.ui_scale());
     sgl::update_mouse_input_transform(static_cast<unsigned>(view_state.logical_width),
         static_cast<unsigned>(view_state.logical_height), render_size.width, render_size.height);
     return 0;
@@ -2467,8 +2471,10 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
     if (blend_mode == sgl::BlendMode::Opaque && !src.keyed && is_screen_texture(render_destination) &&
         sx == 0 && sy == 0 && dx == 0 && dy == 0 && width == dw && height == dh &&
         width == view_state.logical_width && height == view_state.logical_height &&
-        is_main_menu_background(src.name))
+        is_main_menu_background(src.name)) {
         clear_display_border();
+        surface_renderer.forget_game_frame();
+    }
 
     if (full_map) fast_forward_overlay = true;
     else if (fast_forward_overlay && _stricmp(src.name.c_str(), "images/Banner_klein.tga") == 0) fast_forward_overlay = false;

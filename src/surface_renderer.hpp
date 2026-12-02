@@ -47,8 +47,9 @@ public:
     DisplaySize output_size() const noexcept;
     DisplayMode display_mode() const noexcept;
     std::optional<unsigned> max_fps() const noexcept;
-    HRESULT present(void* id, const DecodedImage& image, PresentView view = PresentView::Uniform) noexcept;
+    HRESULT present(void* id, const DecodedImage& image, const PresentFrame& frame = {}) noexcept;
     unsigned ui_scale() const noexcept { return presentation_.ui_scale(); }
+    void forget_game_frame() noexcept { presentation_.forget_game_frame(); }
 
 private:
     struct Surface {

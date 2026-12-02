@@ -9,6 +9,8 @@
 
 namespace sgl {
 
+struct ScreenTransform;
+
 // Client size for a windowed render size: the render size when it fits, otherwise the largest
 // aspect-correct size within the available client area. Returns {0, 0} when nothing fits.
 SIZE fit_windowed_client(UINT render_width, UINT render_height, LONG available_width, LONG available_height) noexcept;
@@ -26,7 +28,9 @@ public:
     HRESULT set_render_size(UINT width, UINT height) noexcept;
     void close() noexcept;
     HRESULT draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        Rect source_rect, Rect render_rect, PresentView view = PresentView::Uniform) noexcept;
+        Rect source_rect, Rect render_rect, const PresentFrame& frame = {}) noexcept;
+    // Drops the saved game view that menus are shown on (for menus that are not opened from a game).
+    void forget_game_frame() noexcept;
     HRESULT present(const FrameCounters& counters = {}) noexcept;
     ID3D11Texture2D* back_buffer() const noexcept { return back_buffer_.Get(); }
     DisplaySize render_size() const noexcept { return {render_width_, render_height_}; }
@@ -42,11 +46,15 @@ private:
         UINT_PTR subclass_id, DWORD_PTR reference_data) noexcept;
     HRESULT create_back_buffer() noexcept;
     HRESULT sync_windowed_buffers() noexcept;
+    HRESULT draw_layout(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
+        const PresentLayout& layout, const ScreenTransform& transform, PresentView view) noexcept;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<IDXGISwapChain> swap_chain_;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> back_buffer_;
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_;
+    // The last presented ScaledSidebar frame, the background of menus opened over the game.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> game_frame_;
     UINT render_width_ = 0;
     UINT render_height_ = 0;
     UINT output_width_ = 0;

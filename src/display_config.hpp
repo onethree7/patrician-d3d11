@@ -35,10 +35,12 @@ bool is_supported_display_size(DisplaySize size) noexcept;
 // rest is decorative filler (game_resolution).
 constexpr unsigned sidebar_width = 284;
 constexpr unsigned sidebar_controls_height = 600;
+// The top bar above the city and sea views.
+constexpr unsigned top_bar_height = 42;
 
-// [display] ui_scale presents the sidebar this many times larger while the game view stays at native size. The
-// game surface is then narrower than the display by the sidebar's growth. Only displays tall enough for the
-// enlarged sidebar controls are scaled; any other display keeps scale 1.
+// [display] ui_scale presents the sidebar and the top bar this many times larger while the game view stays at native
+// size. The game surface is then smaller than the display by the sidebar's and the top bar's growth. Only displays
+// tall enough for the enlarged sidebar controls are scaled; any other display keeps scale 1.
 constexpr unsigned effective_ui_scale(DisplaySize display, unsigned ui_scale) noexcept {
     return ui_scale > 1 && display.height >= sidebar_controls_height * ui_scale &&
         display.width > sidebar_width * ui_scale * 2 ? ui_scale : 1;
@@ -46,7 +48,7 @@ constexpr unsigned effective_ui_scale(DisplaySize display, unsigned ui_scale) no
 
 constexpr DisplaySize game_size_for_display(DisplaySize display, unsigned ui_scale) noexcept {
     const unsigned scale = effective_ui_scale(display, ui_scale);
-    return {display.width - sidebar_width * (scale - 1), display.height};
+    return {display.width - sidebar_width * (scale - 1), display.height - top_bar_height * (scale - 1)};
 }
 
 inline constexpr DisplaySize supported_display_sizes[] = {{1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}};

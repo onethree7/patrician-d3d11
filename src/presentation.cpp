@@ -314,6 +314,7 @@ void Presentation::close() noexcept {
     if (context) context->OMSetRenderTargets(0, nullptr, nullptr);
     target_.Reset();
     back_buffer_.Reset();
+    game_frame_.Reset();
     nis_scaler_.reset();
     swap_chain_.Reset();
     if (context) context->Flush();
@@ -348,7 +349,7 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
         hr = size_window_to_monitor(window, output_rect);
     } else {
         PresentLayout layout;
-        if (!PresentLayout::create(PresentView::ScaledSidebar, {width, height}, ui_scale_, layout)) return E_INVALIDARG;
+        if (!PresentLayout::create({PresentView::ScaledSidebar}, {width, height}, ui_scale_, layout)) return E_INVALIDARG;
         hr = place_windowed_window(window, layout.canvas.width, layout.canvas.height, false);
     }
     if (FAILED(hr)) {
@@ -441,7 +442,7 @@ HRESULT Presentation::set_render_size(UINT width, UINT height) noexcept {
         // A user-maximized or minimized window keeps its state; the frame is scaled into it.
         if (!IsIconic(window_) && !IsZoomed(window_)) {
             PresentLayout layout;
-            if (!PresentLayout::create(PresentView::ScaledSidebar, {width, height}, ui_scale_, layout))
+            if (!PresentLayout::create({PresentView::ScaledSidebar}, {width, height}, ui_scale_, layout))
                 return E_INVALIDARG;
             window_change_in_progress_ = true;
             const HRESULT placed = place_windowed_window(window_, layout.canvas.width, layout.canvas.height, true);
@@ -501,8 +502,75 @@ HRESULT Presentation::sync_windowed_buffers() noexcept {
     return S_OK;
 }
 
+void Presentation::forget_game_frame() noexcept { game_frame_.Reset(); }
+
+// Draws a layout with more than one region or a scale other than the output fit. Each region is copied into its own
+// output pixels (map_clip), later regions over earlier ones. Enlarged regions are filtered with NIS when the canvas is
+// shown at native size; otherwise, and for 1:1 regions, PresentSharp samples the nearest texel.
+HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& compositor,
+    ID3D11ShaderResourceView* source, const PresentLayout& layout, const ScreenTransform& transform,
+    PresentView view) noexcept {
+    // A menu over a game is shown on the last presented game view, as the game itself leaves it around the menu.
+    if (view == PresentView::Menu && game_frame_) {
+        D3D11_TEXTURE2D_DESC saved{}, current{};
+        game_frame_->GetDesc(&saved);
+        back_buffer_->GetDesc(&current);
+        if (saved.Width == current.Width && saved.Height == current.Height) context->CopyResource(back_buffer_.Get(), game_frame_.Get());
+    }
+    const bool native = transform.scale == 1.0 && transform.offset_x == 0.0 && transform.offset_y == 0.0;
+    for (std::size_t index = 0; index < layout.count; ++index) {
+        const auto& region = layout.regions[index];
+        const RECT canvas_rect{static_cast<LONG>(region.destination.left), static_cast<LONG>(region.destination.top),
+            static_cast<LONG>(region.destination.right), static_cast<LONG>(region.destination.bottom)};
+        RECT clip{};
+        if (!transform.map_clip(canvas_rect, clip)) continue;
+        ID3D11ShaderResourceView* region_source = source;
+        Rect region_rect = region.source;
+        Sampling sampling = Sampling::PresentSharp;
+        if (region.scaled() && native && upscaler_ == Upscaler::Nis) {
+            const RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
+                static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
+            ID3D11ShaderResourceView* empty = nullptr;
+            context->PSSetShaderResources(0, 1, &empty);
+            ID3D11ShaderResourceView* scaled = nullptr;
+            const HRESULT hr = nis_scaler_.upscale_region(context, source, render_width_, render_height_,
+                source_pixels, layout.canvas.width, layout.canvas.height, canvas_rect, &scaled);
+            if (SUCCEEDED(hr)) {
+                region_source = scaled;
+                region_rect = region.destination;
+                sampling = Sampling::Center;
+            } else if (hr != E_INVALIDARG) {
+                const HRESULT removed = device_->GetDeviceRemovedReason();
+                if (FAILED(removed)) return removed;
+                report_nis_fallback("region scaling", hr);
+                nis_scaler_.reset();
+                upscaler_ = Upscaler::PresentSharp;
+            }
+        }
+        const HRESULT hr = compositor.copy(context, target_.Get(), region_source, output_width_, output_height_,
+            region_rect, transform.map(region.destination), clip, sampling);
+        if (FAILED(hr)) return hr;
+    }
+    if (view == PresentView::ScaledSidebar) {
+        D3D11_TEXTURE2D_DESC desc{};
+        back_buffer_->GetDesc(&desc);
+        D3D11_TEXTURE2D_DESC saved{};
+        if (game_frame_) game_frame_->GetDesc(&saved);
+        if (!game_frame_ || saved.Width != desc.Width || saved.Height != desc.Height) {
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0;
+            game_frame_.Reset();
+            if (FAILED(device_->CreateTexture2D(&desc, nullptr, &game_frame_))) game_frame_.Reset();
+        }
+        if (game_frame_) context->CopyResource(game_frame_.Get(), back_buffer_.Get());
+    }
+    return S_OK;
+}
+
 HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-    Rect source_rect, Rect render_rect, PresentView view) noexcept {
+    Rect source_rect, Rect render_rect, const PresentFrame& frame) noexcept {
     if (!context || !source || !target_) return E_INVALIDARG;
     ComPtr<ID3D11Device> context_device;
     context->GetDevice(&context_device);
@@ -513,28 +581,15 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
         if (FAILED(synced)) return synced;
     }
     PresentLayout layout;
-    if (!PresentLayout::create(view, {render_width_, render_height_}, ui_scale_, layout)) return E_INVALIDARG;
+    if (!PresentLayout::create(frame, {render_width_, render_height_}, ui_scale_, layout)) return E_INVALIDARG;
     ScreenTransform transform;
     if (!ScreenTransform::create(layout.canvas.width, layout.canvas.height, output_width_, output_height_, transform))
         return E_INVALIDARG;
     const float clear[] = {0, 0, 0, 1};
     context->ClearRenderTargetView(target_.Get(), clear);
     if (!layout.identity()) {
-        // Each region is copied into its own output pixels (map_clip), so neighbouring regions neither overlap nor
-        // leave a gap. At the integer region scales of a native-size output, PresentSharp samples the nearest texel
-        // and does not read across a region edge.
-        for (std::size_t index = 0; index < layout.count; ++index) {
-            const auto& region = layout.regions[index];
-            const Rect destination = transform.map(region.destination);
-            RECT clip{};
-            if (!transform.map_clip({static_cast<LONG>(region.destination.left), static_cast<LONG>(region.destination.top),
-                static_cast<LONG>(region.destination.right), static_cast<LONG>(region.destination.bottom)}, clip))
-                continue;
-            const HRESULT hr = compositor.copy(context, target_.Get(), source, output_width_, output_height_,
-                region.source, destination, clip, Sampling::PresentSharp);
-            if (FAILED(hr)) return hr;
-        }
-        if (!show_fps_) return S_OK;
+        const HRESULT hr = draw_layout(context, compositor, source, layout, transform, frame.view);
+        if (FAILED(hr) || !show_fps_) return hr;
         return fps_overlay_.draw(device_.Get(), context, compositor, target_.Get(), output_width_, output_height_);
     }
     Rect destination = transform.map(render_rect);

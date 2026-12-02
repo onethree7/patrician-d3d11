@@ -62,30 +62,48 @@ int wmain() {
     sgl::update_mouse_input_transform(1280, 1024, 1280, 1024);
     const bool outside_drag_release_clamped = mapped(window, WM_LBUTTONUP, MAKELPARAM(100, 720), 0, 512);
 
-    // ui_scale=2 at 2560x1440: a 2276x1440 game surface, its view 1:1 and its sidebar doubled on the right.
-    sgl::update_mouse_input_transform(2276, 1440, 2276, 1440);
-    sgl::set_mouse_input_layout(sgl::PresentView::ScaledSidebar, 2);
+    // ui_scale=2 at 2560x1440: a 2276x1398 game surface. The top bar's first 996 pixels and the sidebar's top 720
+    // rows are doubled; the view is 1:1, 42 rows lower.
+    sgl::update_mouse_input_transform(2276, 1398, 2276, 1398);
+    sgl::set_mouse_input_layout({sgl::PresentView::ScaledSidebar}, 2);
     const bool scaled_sidebar_mapped =
-        mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 700), 100, 700) &&
-        mapped(window, WM_MOUSEMOVE, MAKELPARAM(1991, 1439), 1991, 1439) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 700), 100, 658) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(1991, 1439), 1991, 1397) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(1000, 50), 500, 25) &&
         mapped(window, WM_LBUTTONDOWN, MAKELPARAM(1992, 0), 1992, 0) &&
         mapped(window, WM_LBUTTONUP, MAKELPARAM(2000, 600), 1996, 300) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 1439), 2275, 719);
-    int sidebar_x = 2000, sidebar_y = 300;
-    const bool sidebar_point_to_client = sgl::map_game_point_to_client(sidebar_x, sidebar_y) &&
-        sidebar_x == 2009 && sidebar_y == 601;
+    int sidebar_x = 2000, sidebar_y = 300, view_x = 100, view_y = 658;
+    const bool points_to_client = sgl::map_game_point_to_client(sidebar_x, sidebar_y) &&
+        sidebar_x == 2009 && sidebar_y == 601 && sgl::map_game_point_to_client(view_x, view_y) &&
+        view_x == 100 && view_y == 700;
+    // A window in the view (here 400x300 at 500,442) is doubled in place: centred, inside the view below the bar.
+    sgl::PresentFrame with_window{sgl::PresentView::ScaledSidebar};
+    with_window.windows[0] = {500, 442, 900, 742};
+    with_window.window_count = 1;
+    sgl::set_mouse_input_layout(with_window, 2);
+    const bool window_mapped = mapped(window, WM_LBUTTONDOWN, MAKELPARAM(300, 334), 500, 442) &&
+        mapped(window, WM_LBUTTONUP, MAKELPARAM(1099, 933), 899, 741) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(299, 334), 299, 292);
     // A full-screen view without the sidebar is stretched across the canvas.
-    sgl::set_mouse_input_layout(sgl::PresentView::Fill, 2);
-    const bool fill_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 720), 2275, 720) &&
+    sgl::set_mouse_input_layout({sgl::PresentView::Fill}, 2);
+    const bool fill_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 720), 2275, 699) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(0, 0), 0, 0);
-    sgl::set_mouse_input_layout(sgl::PresentView::Uniform, 2);
-    const bool uniform_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(142, 720), 0, 720) &&
-        mapped(window, WM_LBUTTONDOWN, MAKELPARAM(2417, 720), 2275, 720);
+    // A classic menu is fitted to the display; outside it, presses are dropped and moves are clamped.
+    sgl::update_mouse_input_transform(800, 600, 2276, 1398);
+    sgl::PresentFrame menu{sgl::PresentView::Menu};
+    menu.logical = {800, 600};
+    sgl::set_mouse_input_layout(menu, 2);
+    MSG beside_menu{};
+    const bool menu_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(320, 0), 0, 0) &&
+        mapped(window, WM_LBUTTONDOWN, MAKELPARAM(2239, 1439), 799, 599) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 720), 0, 300) &&
+        retrieve(window, WM_LBUTTONDOWN, MAKELPARAM(100, 720), beside_menu) && beside_menu.message == WM_NULL;
 
     sgl::remove_mouse_input_transform();
     DestroyWindow(window);
 
     return outside_down_blocked && outside_move_clamped && inside_down_mapped && outside_up_clamped &&
-        mode_edges_mapped && outside_drag_release_clamped && scaled_sidebar_mapped && sidebar_point_to_client &&
-        fill_mapped && uniform_mapped ? 0 : 3;
+        mode_edges_mapped && outside_drag_release_clamped && scaled_sidebar_mapped && points_to_client &&
+        window_mapped && fill_mapped && menu_mapped ? 0 : 3;
 }

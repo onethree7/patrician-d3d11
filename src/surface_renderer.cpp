@@ -725,7 +725,7 @@ std::optional<unsigned> SurfaceRenderer::max_fps() const noexcept {
     return presentation_.max_fps();
 }
 
-HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, PresentView view) noexcept {
+HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, const PresentFrame& frame) noexcept {
     if (!id || image.format != ImageFormat::Bgra32 || image.pixels.empty() || !presentation_.back_buffer()) return E_INVALIDARG;
     Surface* source = nullptr;
     HRESULT hr = surface(id, image, source);
@@ -740,7 +740,7 @@ HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, PresentVie
     if (FAILED(hr)) return hr;
     hr = presentation_.draw(context_.Get(), compositor_, source->view.Get(),
         {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)},
-        {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)}, view);
+        {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)}, frame);
     if (FAILED(hr)) return hr;
     const FrameCounters counters = counters_;
     counters_ = {};

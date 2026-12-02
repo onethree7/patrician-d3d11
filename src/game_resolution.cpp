@@ -32,6 +32,11 @@ void* before_scene = nullptr;
 void* after_scene = nullptr;
 void* after_sidebar = nullptr;
 void* after_top_bar = nullptr;
+void* after_top_bar_width = nullptr;
+void* after_city_name_1 = nullptr;
+void* after_city_name_2 = nullptr;
+void* after_city_name_3 = nullptr;
+void* after_city_name_area = nullptr;
 void* after_options_begin = nullptr;
 void* after_resolution_label = nullptr;
 void* after_color_depth_load = nullptr;
@@ -361,6 +366,73 @@ __declspec(naked) void top_bar_layout() {
     }
 }
 
+// With a ui scale the top bar is presented that many times larger (PresentLayout), so its contents are laid out
+// over 1/scale of the bar's width, as in the original 1280-pixel layout at scale 2.
+unsigned top_bar_scale() noexcept {
+    const sgl::DisplaySize size{game_width, game_height};
+    const auto display = sgl::display_size_for_game(size, sgl::active_ui_scale());
+    return display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) : 1;
+}
+
+std::int32_t __cdecl top_bar_content_width(std::int32_t width) noexcept {
+    return width / static_cast<std::int32_t>(top_bar_scale());
+}
+
+// FUN_00429fe0 reads the top bar's width (city frame element +0xa90) into EBP and [esp+0x14].
+__declspec(naked) void top_bar_width_hook() {
+    __asm {
+        push ecx
+        push edx
+        push eax
+        call top_bar_content_width
+        add esp, 4
+        pop edx
+        pop ecx
+        mov ebp, eax
+        mov dword ptr [esp + 14h], ebp
+        jmp [after_top_bar_width]
+    }
+}
+
+// The top bar centers the city name (FUN_004285c0, three branches) on half the city view's width; with a ui scale
+// the bar's contents are laid out over 1/scale of it.
+std::int32_t __cdecl top_bar_center(std::int32_t view_width) noexcept {
+    return view_width / 2 / static_cast<std::int32_t>(top_bar_scale());
+}
+
+// Each replaces "cdq / sub eax, edx / sar eax, 1 / push eax" after the view width is read into EAX.
+#define TOP_BAR_CENTER_HOOK(name, continuation) \
+    __declspec(naked) void name() { \
+        __asm push ecx \
+        __asm push edx \
+        __asm push eax \
+        __asm call top_bar_center \
+        __asm add esp, 4 \
+        __asm pop edx \
+        __asm pop ecx \
+        __asm cdq \
+        __asm push eax \
+        __asm jmp [continuation] \
+    }
+TOP_BAR_CENTER_HOOK(city_name_center_hook_1, after_city_name_1)
+TOP_BAR_CENTER_HOOK(city_name_center_hook_2, after_city_name_2)
+TOP_BAR_CENTER_HOOK(city_name_center_hook_3, after_city_name_3)
+#undef TOP_BAR_CENTER_HOOK
+
+// When the name changes, the code at 0x42b475 marks its old area for redrawing around the same center. This replaces
+// "cdq / sub eax, edx / mov ecx, eax" before "sar ecx, 1".
+__declspec(naked) void city_name_area_hook() {
+    __asm {
+        push eax
+        call top_bar_content_width
+        add esp, 4
+        cdq
+        sub eax, edx
+        mov ecx, eax
+        jmp [after_city_name_area]
+    }
+}
+
 __declspec(naked) void begin_options_resolution_hook() {
     __asm {
         pushfd
@@ -407,6 +479,9 @@ const std::uint8_t after_bytes[] = {
     0,0,0xc7,0x44,0x24,0x28,0,0x03,0,0,0xeb,0x15,0x83,0xf8,0x02,0x75,0x10,0xc7,
     0x44,0x24,0x24,0,0x05,0,0,0xc7,0x44,0x24,0x28,0,0x04,0,0};
 const std::uint8_t width_bytes[] = {0xa1,0xe0,0xcc,0x6d,0};
+const std::uint8_t top_bar_width_bytes[] = {0x8b,0xe8,0x89,0x6c,0x24,0x14};
+const std::uint8_t city_name_center_bytes[] = {0x99,0x2b,0xc2,0xd1,0xf8,0x50};
+const std::uint8_t city_name_area_bytes[] = {0x99,0x2b,0xc2,0x8b,0xc8};
 // Use the existing 1280-wide accelerated-map layout for every supported wider mode.
 constexpr std::uint32_t accelerated_map_width_branch_rva = 0x29ae0;
 constexpr std::array<std::uint8_t, 6> accelerated_map_width_branch_original = {
@@ -448,6 +523,11 @@ const Patch patches[] = {
     {0x63fbb, after_bytes, sizeof(after_bytes), scene_resolution_after, &after_scene},
     {0x29ac0, width_bytes, sizeof(width_bytes), sidebar_layout, &after_sidebar},
     {0x29fe0, width_bytes, sizeof(width_bytes), top_bar_layout, &after_top_bar},
+    {0x2a012, top_bar_width_bytes, sizeof(top_bar_width_bytes), top_bar_width_hook, &after_top_bar_width},
+    {0x28963, city_name_center_bytes, sizeof(city_name_center_bytes), city_name_center_hook_1, &after_city_name_1},
+    {0x289b7, city_name_center_bytes, sizeof(city_name_center_bytes), city_name_center_hook_2, &after_city_name_2},
+    {0x28ac1, city_name_center_bytes, sizeof(city_name_center_bytes), city_name_center_hook_3, &after_city_name_3},
+    {0x2b480, city_name_area_bytes, sizeof(city_name_area_bytes), city_name_area_hook, &after_city_name_area},
     {0x5e6e0, options_begin_bytes, sizeof(options_begin_bytes), begin_options_resolution_hook, &after_options_begin},
     {0x5eec9, resolution_label_bytes, sizeof(resolution_label_bytes), options_resolution_label_hook, &after_resolution_label},
     {0x5cf6e, color_depth_load_bytes, sizeof(color_depth_load_bytes), force_32bit_color_depth_on_load, &after_color_depth_load},
@@ -848,6 +928,81 @@ void sgl::remove_game_resolution() noexcept {
     accelerated_map_layout_size = {};
 }
 
+namespace {
+// The game's UI root (the same object as the city layout above) lists every interface element in 16-byte entries
+// at +0x94, with their count at +0xc0 (added by FUN_004b4ce0, removed by FUN_004b4eb0). An element has its
+// position at +0x14/+0x18 and its size at +0x2c/+0x30, and is shown while the byte at +0x48 is set. Dialogs,
+// notifications and building pictures are such elements over the city or sea view.
+struct UiElementRect { std::int32_t left, top, width, height; };
+constexpr std::size_t max_ui_elements = 1024;
+
+// Copies the shown elements' rectangles. The list belongs to the game thread, which presents the frame.
+std::size_t read_shown_ui_elements(const std::uint8_t* root, UiElementRect* result, std::size_t capacity) noexcept {
+    std::size_t found = 0;
+    __try {
+        const auto count = *reinterpret_cast<const std::int32_t*>(root + 0xc0);
+        const auto* entries = *reinterpret_cast<const std::uint8_t* const*>(root + 0x94);
+        if (count <= 0 || !entries) return 0;
+        for (std::int32_t index = 0; index < count && static_cast<std::size_t>(index) < max_ui_elements; ++index) {
+            const auto* element = *reinterpret_cast<const std::uint8_t* const*>(entries + index * 16);
+            if (!element || !element[0x48]) continue;
+            if (found == capacity) break;
+            result[found++] = {*reinterpret_cast<const std::int32_t*>(element + 0x14),
+                *reinterpret_cast<const std::int32_t*>(element + 0x18),
+                *reinterpret_cast<const std::int32_t*>(element + 0x2c),
+                *reinterpret_cast<const std::int32_t*>(element + 0x30)};
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return found;
+}
+}
+
+std::size_t sgl::visible_game_windows(std::array<RECT, max_present_windows>& windows) noexcept {
+    if (!game || game_width <= sidebar_width || game_height <= top_bar_height) return 0;
+    const auto* root = *reinterpret_cast<const std::uint8_t* const*>(game + 0x2cbb40);
+    if (!root) return 0;
+    static std::array<UiElementRect, max_ui_elements> shown;
+    const std::size_t shown_count = read_shown_ui_elements(root, shown.data(), shown.size());
+    const LONG view_right = static_cast<LONG>(game_width - sidebar_width);
+    const LONG view_top = static_cast<LONG>(top_bar_height);
+    const LONG view_bottom = static_cast<LONG>(game_height);
+    static std::array<RECT, max_ui_elements> candidates;
+    std::size_t candidate_count = 0;
+    for (std::size_t index = 0; index < shown_count; ++index) {
+        const auto& element = shown[index];
+        if (element.width <= 0 || element.height <= 0) continue;
+        const RECT rect{element.left, element.top, element.left + element.width, element.top + element.height};
+        if (rect.left < 0 || rect.top < view_top || rect.right > view_right || rect.bottom > view_bottom) continue;
+        // The city and sea views themselves fill the view area.
+        if (element.width * 10 >= view_right * 9 && element.height * 10 >= (view_bottom - view_top) * 9) continue;
+        candidates[candidate_count++] = rect;
+    }
+    const auto contains = [](const RECT& outer, const RECT& inner) {
+        return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right &&
+            outer.bottom >= inner.bottom;
+    };
+    std::size_t count = 0;
+    for (std::size_t index = 0; index < candidate_count; ++index) {
+        const RECT& rect = candidates[index];
+        bool nested = false;
+        for (std::size_t other = 0; other < candidate_count && !nested; ++other) {
+            if (other == index || !contains(candidates[other], rect)) continue;
+            // Of two identical rectangles, the first one stands for both.
+            nested = !contains(rect, candidates[other]) || other < index;
+        }
+        if (nested) continue;
+        // The topmost windows come last; when there are too many, the earliest are dropped.
+        if (count == windows.size()) {
+            std::copy(windows.begin() + 1, windows.end(), windows.begin());
+            --count;
+        }
+        windows[count++] = rect;
+    }
+    return count;
+}
+
 void sgl::adapt_game_chrome(const char* name, DecodedImage& image) {
     adapt_game_chrome(name, image, {game_width, game_height});
 }
@@ -901,10 +1056,16 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
     if (!image.pixels.empty()) {
         std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * image.height);
         constexpr unsigned edge = 24;
+        // With a ui scale only the first 1/scale of the bar is presented, enlarged (top_bar_width_hook); the artwork
+        // spans that part, repeated over the rest. At 2560x1440 and scale 2 that part has the original width.
+        const auto display = sgl::display_size_for_game(size, sgl::active_ui_scale());
+        const unsigned scale = display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) : 1;
+        const unsigned content = width / scale;
         for (unsigned y = 0; y < image.height; ++y) {
             for (unsigned x = 0; x < width; ++x) {
-                const auto source_x = x < edge ? x : x >= width - edge ? image.width - (width - x) :
-                    edge + (x - edge) * (image.width - 2 * edge) / (width - 2 * edge);
+                const unsigned cx = x % content;
+                const auto source_x = cx < edge ? cx : cx >= content - edge ? image.width - (content - cx) :
+                    edge + (cx - edge) * (image.width - 2 * edge) / (content - 2 * edge);
                 std::memcpy(pixels.data() + static_cast<std::size_t>(y) * pitch + x * pixel_size,
                     image.pixels.data() + static_cast<std::size_t>(y) * image.pitch + source_x * pixel_size,
                     pixel_size);

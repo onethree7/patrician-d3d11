@@ -96,14 +96,14 @@ int main() {
         "[display]\nwidth=2560\nheight=1440\nui_scale=2\nui_scale=2\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 52;
     }
-    // Only a display tall enough for the doubled sidebar controls narrows the game surface.
+    // Only a display tall enough for the doubled sidebar controls makes the game surface smaller.
     static_assert(sgl::game_size_for_display({2560, 1440}, 2).width == 2276 &&
-        sgl::game_size_for_display({2560, 1440}, 2).height == 1440);
+        sgl::game_size_for_display({2560, 1440}, 2).height == 1398);
     static_assert(sgl::game_size_for_display({1920, 1080}, 2).width == 1920 &&
         sgl::game_size_for_display({1280, 1024}, 2).width == 1280 &&
         sgl::game_size_for_display({2560, 1440}, 1).width == 2560);
-    static_assert(sgl::display_size_for_game({2276, 1440}, 2).width == 2560 &&
-        sgl::is_supported_game_size({1920, 1080}, 2) && !sgl::is_supported_game_size({2276, 1440}, 1) &&
+    static_assert(sgl::display_size_for_game({2276, 1398}, 2).width == 2560 &&
+        sgl::is_supported_game_size({1920, 1080}, 2) && !sgl::is_supported_game_size({2276, 1398}, 1) &&
         !sgl::is_supported_game_size({2560, 1440}, 2));
     if (!write("[display]\nwidth=1920\nheight=1080\nshow_fps=1\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.show_fps != 1) return 25;

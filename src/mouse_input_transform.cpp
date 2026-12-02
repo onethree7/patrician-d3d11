@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <mutex>
 
 namespace {
 HHOOK mouse_message_hook = nullptr;
@@ -13,8 +14,10 @@ std::atomic<unsigned> logical_width{0};
 std::atomic<unsigned> logical_height{0};
 std::atomic<unsigned> render_width{0};
 std::atomic<unsigned> render_height{0};
-std::atomic<sgl::PresentView> present_view{sgl::PresentView::Uniform};
-std::atomic<unsigned> present_ui_scale{1};
+// The game thread sets the layout at every present; the message hook reads it.
+std::mutex layout_mutex;
+sgl::PresentFrame present_frame;
+unsigned present_ui_scale = 1;
 
 // Game (logical) coordinates reach the client in three steps: the logical screen is fitted into the render surface,
 // the render surface is arranged on the presented canvas (PresentLayout), and the canvas is fitted into the client,
@@ -30,8 +33,10 @@ bool make_chain(unsigned client_width, unsigned client_height, CoordinateChain& 
     const unsigned render_h = render_height.load(std::memory_order_relaxed);
     return sgl::ScreenTransform::create(logical_width.load(std::memory_order_relaxed),
             logical_height.load(std::memory_order_relaxed), render_w, render_h, chain.logical_to_render) &&
-        sgl::PresentLayout::create(present_view.load(std::memory_order_relaxed), {render_w, render_h},
-            present_ui_scale.load(std::memory_order_relaxed), chain.layout) &&
+        [&] {
+            std::lock_guard<std::mutex> lock(layout_mutex);
+            return sgl::PresentLayout::create(present_frame, {render_w, render_h}, present_ui_scale, chain.layout);
+        }() &&
         sgl::ScreenTransform::create(chain.layout.canvas.width, chain.layout.canvas.height, client_width,
             client_height, chain.canvas_to_client);
 }
@@ -170,8 +175,7 @@ void remove_mouse_input_transform() noexcept {
     if (mouse_message_hook) UnhookWindowsHookEx(mouse_message_hook);
     mouse_message_hook = nullptr;
     mouse_window = nullptr;
-    present_view.store(PresentView::Uniform, std::memory_order_relaxed);
-    present_ui_scale.store(1, std::memory_order_relaxed);
+    set_mouse_input_layout({}, 1);
     logical_width.store(0, std::memory_order_relaxed);
     logical_height.store(0, std::memory_order_relaxed);
     render_width.store(0, std::memory_order_relaxed);
@@ -195,9 +199,10 @@ bool map_game_point_to_client(int& x, int& y) noexcept {
     return true;
 }
 
-void set_mouse_input_layout(PresentView view, unsigned ui_scale) noexcept {
-    present_view.store(view, std::memory_order_relaxed);
-    present_ui_scale.store(ui_scale ? ui_scale : 1, std::memory_order_relaxed);
+void set_mouse_input_layout(const PresentFrame& frame, unsigned ui_scale) noexcept {
+    std::lock_guard<std::mutex> lock(layout_mutex);
+    present_frame = frame;
+    present_ui_scale = ui_scale ? ui_scale : 1;
 }
 
 }

@@ -11,7 +11,7 @@ bool install_mouse_input_transform(HWND window, unsigned render_width, unsigned 
 void update_mouse_input_transform(unsigned logical_width, unsigned logical_height,
     unsigned render_width, unsigned render_height) noexcept;
 // The presented arrangement of the render surface (PresentLayout) between render and client coordinates.
-void set_mouse_input_layout(PresentView view, unsigned ui_scale) noexcept;
+void set_mouse_input_layout(const PresentFrame& frame, unsigned ui_scale) noexcept;
 void remove_mouse_input_transform() noexcept;
 // Maps a game (logical) client point to the physical client pixel at its center.
 bool map_game_point_to_client(int& x, int& y) noexcept;
