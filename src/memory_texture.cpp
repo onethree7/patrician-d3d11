@@ -1418,16 +1418,16 @@ extern "C" void __cdecl sgl_ShotDown() {
 // where it is window) is therefore what is not reached from the rectangle's edge through pixels the window drew less
 // than opaquely; it is worked out on the CPU when a window has drawn, and again after draws near its edge.
 // The game redraws the view (its handle -4) through a clipper that leaves out what windows cover, and that clipper can
-// reach into a window's rectangle, such as a scroll's transparent margins. Such draws are not repeated on the coverage;
-// the clipper's rectangles they reach into a window are kept for the window instead and are never part of its shape.
+// reach into a window's rectangle, such as a scroll's transparent margins. Such draws clear the coverage within the
+// clipper's rectangles they reach into a window, so what the view draws after a window is not part of its shape, while
+// a window drawn over the view afterwards covers it again.
 enum class Coverage : std::uint8_t { Pending, Covered, Unknown };
 static void* window_coverage = nullptr;
 static void* window_shape = nullptr;
 static std::array<RECT, sgl::max_present_windows> coverage_windows{};
 static std::array<Coverage, sgl::max_present_windows> coverage_states{};
 static std::array<bool, sgl::max_present_windows> coverage_shape_stale{};
-static std::array<std::vector<RECT>, sgl::max_present_windows> coverage_view_rects;
-constexpr std::size_t max_view_rects = 64;
+static void* coverage_eraser = nullptr;
 static bool view_destination = false;
 constexpr LONG shape_edge_band = 24;
 constexpr std::uint8_t opaque_alpha = 230;
@@ -1483,16 +1483,6 @@ static void update_window_shape(std::size_t index) {
     try {
         outside.assign(width * height, 0);
         queue.clear();
-        for (const RECT& view : coverage_view_rects[index]) {
-            RECT part = view;
-            if (!intersect_with(part, area)) continue;
-            for (LONG y = part.top; y < part.bottom; ++y) for (LONG x = part.left; x < part.right; ++x) {
-                const std::size_t at = static_cast<std::size_t>(y - area.top) * width + static_cast<std::size_t>(x - area.left);
-                if (outside[at]) continue;
-                outside[at] = 1;
-                queue.push_back(static_cast<std::uint32_t>(at));
-            }
-        }
         const auto seed = [&](std::size_t x, std::size_t y) {
             const std::size_t at = y * width + x;
             if (outside[at] || alpha(x, y) >= opaque_alpha) return;
@@ -1537,7 +1527,6 @@ static void refresh_coverage_windows() {
     if (!coverage) count = 0;
     std::array<Coverage, sgl::max_present_windows> states{};
     std::array<bool, sgl::max_present_windows> stale{};
-    std::array<std::vector<RECT>, sgl::max_present_windows> views;
     for (std::size_t index = 0; index < count; ++index) {
         bool known = false;
         for (std::size_t old = 0; old < coverage_window_count && !known; ++old) {
@@ -1545,7 +1534,6 @@ static void refresh_coverage_windows() {
             if (known) {
                 states[index] = coverage_states[old];
                 stale[index] = coverage_shape_stale[old];
-                views[index] = std::move(coverage_view_rects[old]);
             }
         }
         if (known) continue;
@@ -1562,7 +1550,6 @@ static void refresh_coverage_windows() {
     coverage_windows = windows;
     coverage_states = states;
     coverage_shape_stale = stale;
-    coverage_view_rects = std::move(views);
     coverage_window_count = count;
 }
 
@@ -1582,18 +1569,26 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     return coverage_window_count ? coverage_texture() : nullptr;
 }
 
+// Clears the coverage in part, which lies in coverage window index.
+static void erase_coverage(const RECT& part, std::size_t index) {
+    Texture* const coverage = coverage_texture();
+    if (!coverage || (!coverage_eraser && !make_coverage_texture(coverage_eraser, {1, 1}))) return;
+    const auto eraser = textures.find(coverage_eraser);
+    if (eraser == textures.end()) return;
+    const sgl::Rect target{static_cast<float>(part.left), static_cast<float>(part.top), static_cast<float>(part.right),
+        static_cast<float>(part.bottom)};
+    if (SUCCEEDED(surface_renderer.draw(coverage_eraser, eraser->second->image, window_coverage, coverage->image,
+            {0, 0, 1, 1}, target, part, std::nullopt, sgl::BlendMode::Opaque)))
+        coverage_shape_stale[index] = true;
+}
+
 // Calls draw with each part of clip inside a coverage window.
 template <typename Draw> static void cover_windows(const RECT& clip, Draw&& draw) {
     for (std::size_t index = 0; index < coverage_window_count; ++index) {
         RECT part = clip;
         if (!intersect_with(part, coverage_windows[index])) continue;
         if (view_destination) {
-            auto& views = coverage_view_rects[index];
-            if ((clipping_mode == 2 || clipping_mode == 3) && views.size() < max_view_rects &&
-                std::none_of(views.begin(), views.end(), [&](const RECT& view) { return EqualRect(&view, &part) != FALSE; })) {
-                try { views.push_back(part); } catch (const std::bad_alloc&) { continue; }
-                coverage_shape_stale[index] = true;
-            }
+            if (clipping_mode == 2 || clipping_mode == 3) erase_coverage(part, index);
             continue;
         }
         if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Covered;
