@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <commctrl.h>
+#include <cstring>
+#include <d3dcompiler.h>
 #include <cstdio>
 #include <dxgi1_5.h>
 
@@ -316,6 +318,8 @@ void Presentation::close() noexcept {
     back_buffer_.Reset();
     game_frame_.Reset();
     region_copies_ = {};
+    previous_surface_.Reset();
+    window_backgrounds_ = {};
     nis_scaler_.reset();
     swap_chain_.Reset();
     if (context) context->Flush();
@@ -544,6 +548,156 @@ HRESULT Presentation::copy_region(ID3D11DeviceContext* context, ID3D11ShaderReso
     return S_OK;
 }
 
+namespace {
+// Over an enlarged window (dest: its output pixels; source: its game surface pixels), draws the view at native size
+// (render = output - offset) where the window's pixel equals the kept background, outside the window's own place.
+constexpr char margin_shader[] = R"(
+Texture2D<float4> surface : register(t0);
+Texture2D<float4> background : register(t1);
+cbuffer Margins : register(b0) { int4 dest; int4 source; int4 offset; };
+float4 vertex_main(uint id : SV_VertexID) : SV_Position {
+    float2 corner = float2((id << 1) & 2, id & 2);
+    return float4(corner * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 pixel_main(float4 position : SV_Position) : SV_Target {
+    int2 pixel = int2(position.xy);
+    int2 size = source.zw - source.xy;
+    int2 texel = clamp(int2((float2(pixel - dest.xy) + 0.5) * float2(size) / float2(dest.zw - dest.xy)), int2(0, 0), size - 1);
+    float3 window = surface.Load(int3(source.xy + texel, 0)).rgb;
+    float3 kept = background.Load(int3(texel, 0)).rgb;
+    if (any(abs(window - kept) > 0.5 / 255.0)) discard;
+    int2 view = pixel - offset.xy;
+    if (all(view >= source.xy) && all(view < source.zw)) discard;
+    return float4(surface.Load(int3(view, 0)).rgb, 1);
+}
+)";
+
+RECT pixel_rect(const Rect& rect) noexcept {
+    return {static_cast<LONG>(rect.left), static_cast<LONG>(rect.top), static_cast<LONG>(rect.right),
+        static_cast<LONG>(rect.bottom)};
+}
+}
+
+ID3D11ShaderResourceView* Presentation::window_background(ID3D11DeviceContext* context, ID3D11Texture2D* surface,
+    RECT rect, std::array<bool, max_present_windows>& used) noexcept {
+    for (std::size_t index = 0; index < window_backgrounds_.size(); ++index) {
+        auto& entry = window_backgrounds_[index];
+        if (entry.texture && !used[index] && EqualRect(&entry.rect, &rect)) {
+            used[index] = true;
+            return entry.view.Get();
+        }
+    }
+    std::size_t index = 0;
+    while (index < window_backgrounds_.size() && (used[index] || window_backgrounds_[index].texture)) ++index;
+    if (index == window_backgrounds_.size()) return nullptr;
+    // A new window: what its rectangle showed in the previous frame, before the window was drawn.
+    if (!previous_surface_ || !surface) return nullptr;
+    D3D11_TEXTURE2D_DESC desc{}, current{};
+    previous_surface_->GetDesc(&desc);
+    surface->GetDesc(&current);
+    if (desc.Width != current.Width || desc.Height != current.Height || desc.Format != current.Format ||
+        rect.left < 0 || rect.top < 0 || rect.right - rect.left < 8 || rect.bottom - rect.top < 8 ||
+        static_cast<UINT>(rect.right) > desc.Width || static_cast<UINT>(rect.bottom) > desc.Height) return nullptr;
+    auto& entry = window_backgrounds_[index];
+    entry = {};
+    used[index] = true;
+    entry.rect = rect;
+    desc.Width = static_cast<UINT>(rect.right - rect.left);
+    desc.Height = static_cast<UINT>(rect.bottom - rect.top);
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.CPUAccessFlags = 0;
+    desc.MiscFlags = 0;
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, &entry.texture))) {
+        entry = {};
+        return nullptr;
+    }
+    // A window that already showed in the previous frame (shown again after it was left out of the window list)
+    // has no background to keep: its middle is the same in both frames. It is then enlarged whole, as before.
+    D3D11_TEXTURE2D_DESC sample = desc;
+    sample.Width = 16;
+    sample.Height = 8;
+    sample.Usage = D3D11_USAGE_STAGING;
+    sample.BindFlags = 0;
+    sample.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging;
+    if (FAILED(device_->CreateTexture2D(&sample, nullptr, &staging))) return nullptr;
+    const UINT x = static_cast<UINT>(rect.left + (rect.right - rect.left) / 2 - 4);
+    const UINT y = static_cast<UINT>(rect.top + (rect.bottom - rect.top) / 2 - 4);
+    const D3D11_BOX middle{x, y, 0, x + 8, y + 8, 1};
+    context->CopySubresourceRegion(staging.Get(), 0, 0, 0, 0, previous_surface_.Get(), 0, &middle);
+    context->CopySubresourceRegion(staging.Get(), 0, 8, 0, 0, surface, 0, &middle);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return nullptr;
+    bool same = true;
+    for (UINT row = 0; row < 8 && same; ++row) {
+        const auto* line = static_cast<const std::uint8_t*>(mapped.pData) + row * mapped.RowPitch;
+        same = std::memcmp(line, line + 32, 32) == 0;
+    }
+    context->Unmap(staging.Get(), 0);
+    if (same) return nullptr;
+    if (FAILED(device_->CreateShaderResourceView(entry.texture.Get(), nullptr, &entry.view))) return nullptr;
+    const D3D11_BOX box{static_cast<UINT>(rect.left), static_cast<UINT>(rect.top), 0,
+        static_cast<UINT>(rect.right), static_cast<UINT>(rect.bottom), 1};
+    context->CopySubresourceRegion(entry.texture.Get(), 0, 0, 0, 0, previous_surface_.Get(), 0, &box);
+    return entry.view.Get();
+}
+
+HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Compositor& compositor,
+    ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* background, const PresentRegion& window,
+    const PresentRegion& view) noexcept {
+    if (!margin_pixel_shader_) {
+        ComPtr<ID3DBlob> vertex_code, pixel_code;
+        HRESULT hr = D3DCompile(margin_shader, sizeof(margin_shader) - 1, nullptr, nullptr, nullptr, "vertex_main",
+            "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vertex_code, nullptr);
+        if (SUCCEEDED(hr)) hr = D3DCompile(margin_shader, sizeof(margin_shader) - 1, nullptr, nullptr, nullptr,
+            "pixel_main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pixel_code, nullptr);
+        if (SUCCEEDED(hr)) hr = device_->CreateVertexShader(vertex_code->GetBufferPointer(),
+            vertex_code->GetBufferSize(), nullptr, &margin_vertex_shader_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(pixel_code->GetBufferPointer(),
+            pixel_code->GetBufferSize(), nullptr, &margin_pixel_shader_);
+        D3D11_BUFFER_DESC buffer{};
+        buffer.ByteWidth = 48;
+        buffer.Usage = D3D11_USAGE_DEFAULT;
+        buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&buffer, nullptr, &margin_constants_);
+        if (FAILED(hr)) {
+            margin_pixel_shader_.Reset();
+            return hr;
+        }
+    }
+    const RECT dest = pixel_rect(window.destination);
+    const RECT pixels = pixel_rect(window.source);
+    const std::int32_t constants[12] = {dest.left, dest.top, dest.right, dest.bottom,
+        pixels.left, pixels.top, pixels.right, pixels.bottom,
+        static_cast<std::int32_t>(view.destination.left - view.source.left),
+        static_cast<std::int32_t>(view.destination.top - view.source.top), 0, 0};
+    context->UpdateSubresource(margin_constants_.Get(), 0, nullptr, constants, 0, 0);
+    const D3D11_VIEWPORT viewport{static_cast<float>(dest.left), static_cast<float>(dest.top),
+        static_cast<float>(dest.right - dest.left), static_cast<float>(dest.bottom - dest.top), 0, 1};
+    ID3D11RenderTargetView* target = target_.Get();
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->RSSetState(nullptr);
+    context->RSSetViewports(1, &viewport);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(margin_vertex_shader_.Get(), nullptr, 0);
+    context->GSSetShader(nullptr, nullptr, 0);
+    context->PSSetShader(margin_pixel_shader_.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* views[] = {source, background};
+    context->PSSetShaderResources(0, 2, views);
+    ID3D11Buffer* buffer = margin_constants_.Get();
+    context->PSSetConstantBuffers(0, 1, &buffer);
+    context->Draw(3, 0);
+    ID3D11ShaderResourceView* empty[] = {nullptr, nullptr};
+    context->PSSetShaderResources(0, 2, empty);
+    compositor.invalidate_renderer_bindings();
+    return S_OK;
+}
+
 // Draws a layout with more than one region or a scale other than the output fit. Each region is copied into its own
 // output pixels (map_clip), later regions over earlier ones. Enlarged regions are filtered with NIS when the canvas is
 // shown at native size; otherwise, and for 1:1 regions, PresentSharp samples the nearest texel.
@@ -558,6 +712,23 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         if (saved.Width == current.Width && saved.Height == current.Height) context->CopyResource(back_buffer_.Get(), game_frame_.Get());
     }
     const bool native = transform.scale == 1.0 && transform.offset_x == 0.0 && transform.offset_y == 0.0;
+    // In a ScaledSidebar layout, region 1 is the view at native size and regions from 3 on are game windows.
+    ComPtr<ID3D11Texture2D> surface;
+    if (view == PresentView::ScaledSidebar) {
+        ComPtr<ID3D11Resource> resource;
+        source->GetResource(&resource);
+        resource.As(&surface);
+    }
+    std::array<ID3D11ShaderResourceView*, std::tuple_size_v<decltype(PresentLayout::regions)>> backgrounds{};
+    if (view == PresentView::ScaledSidebar && native && surface) {
+        std::array<bool, max_present_windows> used{};
+        for (std::size_t index = 3; index < layout.count; ++index)
+            backgrounds[index] = window_background(context, surface.Get(), pixel_rect(layout.regions[index].source), used);
+        // The background of a window that is gone no longer matches: another window opened there later covers a
+        // view that has moved on. Menus in between keep the backgrounds.
+        for (std::size_t index = 0; index < window_backgrounds_.size(); ++index)
+            if (!used[index]) window_backgrounds_[index] = {};
+    }
     for (std::size_t index = 0; index < layout.count; ++index) {
         const auto& region = layout.regions[index];
         const RECT canvas_rect{static_cast<LONG>(region.destination.left), static_cast<LONG>(region.destination.top),
@@ -605,6 +776,29 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         const HRESULT hr = compositor.copy(context, target_.Get(), region_source, output_width_, output_height_,
             region_rect, transform.map(region.destination), clip, sampling);
         if (FAILED(hr)) return hr;
+        if (backgrounds[index]) {
+            const HRESULT margins = draw_window_margins(context, compositor, source, backgrounds[index], region,
+                layout.regions[1]);
+            if (FAILED(margins)) {
+                const HRESULT removed = device_->GetDeviceRemovedReason();
+                if (FAILED(removed)) return removed;
+            }
+        }
+    }
+    // The next frame finds the background of a newly shown window here.
+    if (view == PresentView::ScaledSidebar && surface) {
+        D3D11_TEXTURE2D_DESC desc{}, kept{};
+        surface->GetDesc(&desc);
+        if (previous_surface_) previous_surface_->GetDesc(&kept);
+        if (!previous_surface_ || kept.Width != desc.Width || kept.Height != desc.Height || kept.Format != desc.Format) {
+            desc.BindFlags = 0;
+            desc.MiscFlags = 0;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.CPUAccessFlags = 0;
+            previous_surface_.Reset();
+            if (FAILED(device_->CreateTexture2D(&desc, nullptr, &previous_surface_))) previous_surface_.Reset();
+        }
+        if (previous_surface_) context->CopyResource(previous_surface_.Get(), surface.Get());
     }
     if (view == PresentView::ScaledSidebar) {
         D3D11_TEXTURE2D_DESC desc{};
