@@ -189,7 +189,11 @@ namespace sgl {
 HRESULT Presentation::initialize_configured(ID3D11Device* device, HWND window, const std::filesystem::path& path, std::string& error) {
     DisplayConfig config{};
     if (!display_config(window, path, config, error)) return E_INVALIDARG;
-    HRESULT hr = initialize(device, window, config.size.width, config.size.height, config.mode);
+    if (swap_chain_) return E_INVALIDARG;
+    ui_scale_ = config.ui_scale;
+    set_active_ui_scale(config.ui_scale);
+    const DisplaySize game = game_size_for_display(config.size, config.ui_scale);
+    HRESULT hr = initialize(device, window, game.width, game.height, config.mode);
     if (SUCCEEDED(hr) && config.upscaler == Upscaler::Nis) {
         const HRESULT nis_result = nis_scaler_.initialize(device, config.nis_sharpness);
         if (SUCCEEDED(nis_result)) upscaler_ = Upscaler::Nis;
@@ -324,6 +328,7 @@ void Presentation::close() noexcept {
     allow_tearing_ = false;
     upscaler_ = Upscaler::PresentSharp;
     show_fps_ = 0;
+    ui_scale_ = 1;
     fps_overlay_.reset();
 }
 
@@ -342,7 +347,9 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
     if (mode == DisplayMode::Borderless) {
         hr = size_window_to_monitor(window, output_rect);
     } else {
-        hr = place_windowed_window(window, width, height, false);
+        PresentLayout layout;
+        if (!PresentLayout::create(PresentView::ScaledSidebar, {width, height}, ui_scale_, layout)) return E_INVALIDARG;
+        hr = place_windowed_window(window, layout.canvas.width, layout.canvas.height, false);
     }
     if (FAILED(hr)) {
         restore_window(window, original_style, original_extended_style, original_window_rect);
@@ -429,12 +436,15 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
 }
 
 HRESULT Presentation::set_render_size(UINT width, UINT height) noexcept {
-    if (!swap_chain_ || !is_supported_display_size({width, height})) return E_INVALIDARG;
+    if (!swap_chain_ || !is_supported_game_size({width, height}, ui_scale_)) return E_INVALIDARG;
     if (mode_ == DisplayMode::Windowed) {
         // A user-maximized or minimized window keeps its state; the frame is scaled into it.
         if (!IsIconic(window_) && !IsZoomed(window_)) {
+            PresentLayout layout;
+            if (!PresentLayout::create(PresentView::ScaledSidebar, {width, height}, ui_scale_, layout))
+                return E_INVALIDARG;
             window_change_in_progress_ = true;
-            const HRESULT placed = place_windowed_window(window_, width, height, true);
+            const HRESULT placed = place_windowed_window(window_, layout.canvas.width, layout.canvas.height, true);
             window_change_in_progress_ = false;
             if (FAILED(placed)) return placed;
         }
@@ -492,7 +502,7 @@ HRESULT Presentation::sync_windowed_buffers() noexcept {
 }
 
 HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-    Rect source_rect, Rect render_rect) noexcept {
+    Rect source_rect, Rect render_rect, PresentView view) noexcept {
     if (!context || !source || !target_) return E_INVALIDARG;
     ComPtr<ID3D11Device> context_device;
     context->GetDevice(&context_device);
@@ -502,11 +512,31 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
         const HRESULT synced = sync_windowed_buffers();
         if (FAILED(synced)) return synced;
     }
+    PresentLayout layout;
+    if (!PresentLayout::create(view, {render_width_, render_height_}, ui_scale_, layout)) return E_INVALIDARG;
     ScreenTransform transform;
-    if (!ScreenTransform::create(render_width_, render_height_, output_width_, output_height_, transform))
+    if (!ScreenTransform::create(layout.canvas.width, layout.canvas.height, output_width_, output_height_, transform))
         return E_INVALIDARG;
     const float clear[] = {0, 0, 0, 1};
     context->ClearRenderTargetView(target_.Get(), clear);
+    if (!layout.identity()) {
+        // Each region is copied into its own output pixels (map_clip), so neighbouring regions neither overlap nor
+        // leave a gap. At the integer region scales of a native-size output, PresentSharp samples the nearest texel
+        // and does not read across a region edge.
+        for (std::size_t index = 0; index < layout.count; ++index) {
+            const auto& region = layout.regions[index];
+            const Rect destination = transform.map(region.destination);
+            RECT clip{};
+            if (!transform.map_clip({static_cast<LONG>(region.destination.left), static_cast<LONG>(region.destination.top),
+                static_cast<LONG>(region.destination.right), static_cast<LONG>(region.destination.bottom)}, clip))
+                continue;
+            const HRESULT hr = compositor.copy(context, target_.Get(), source, output_width_, output_height_,
+                region.source, destination, clip, Sampling::PresentSharp);
+            if (FAILED(hr)) return hr;
+        }
+        if (!show_fps_) return S_OK;
+        return fps_overlay_.draw(device_.Get(), context, compositor, target_.Get(), output_width_, output_height_);
+    }
     Rect destination = transform.map(render_rect);
     ID3D11ShaderResourceView* presentation_source = source;
     Sampling sampling = Sampling::PresentSharp;

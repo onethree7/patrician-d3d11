@@ -34,6 +34,14 @@ bool sgl::is_supported_display_size(DisplaySize size) noexcept {
         (size.width == 2560 && size.height == 1440);
 }
 
+namespace {
+unsigned configured_ui_scale = 1;
+}
+
+unsigned sgl::active_ui_scale() noexcept { return configured_ui_scale; }
+
+void sgl::set_active_ui_scale(unsigned ui_scale) noexcept { configured_ui_scale = ui_scale ? ui_scale : 1; }
+
 bool sgl::display_config(HWND window, const std::filesystem::path& path, DisplayConfig& config, std::string& error) {
     error.clear();
     std::error_code ec;
@@ -56,7 +64,8 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
         std::ifstream file(path, std::ios::binary);
         if (!file) { error = "Cannot read high_res.ini"; return false; }
         bool in_display = false, has_width = false, has_height = false, has_mode = false, has_max_fps = false,
-            has_show_fps = false, has_vsync = false, has_upscaler = false, has_nis_sharpness = false;
+            has_show_fps = false, has_vsync = false, has_upscaler = false, has_nis_sharpness = false,
+            has_ui_scale = false;
         std::string line;
         unsigned line_number = 0;
         // A 0/1 setting given once.
@@ -110,6 +119,15 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                     error = "high_res.ini line " + std::to_string(line_number) + ": nis_sharpness must be 0 to 100";
                     return false;
                 }
+                continue;
+            } else if (equal_ascii(key, "ui_scale")) {
+                if (has_ui_scale) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                has_ui_scale = true;
+                if (value != "1" && value != "2") {
+                    error = "high_res.ini line " + std::to_string(line_number) + ": ui_scale must be 1 or 2";
+                    return false;
+                }
+                selected.ui_scale = static_cast<unsigned>(value[0] - '0');
                 continue;
             } else if (equal_ascii(key, "show_fps")) {
                 if (has_show_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }

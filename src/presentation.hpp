@@ -4,6 +4,7 @@
 #include "display_config.hpp"
 #include "fps_overlay.hpp"
 #include "nis_scaler.hpp"
+#include "present_layout.hpp"
 #include <dxgi.h>
 
 namespace sgl {
@@ -25,11 +26,12 @@ public:
     HRESULT set_render_size(UINT width, UINT height) noexcept;
     void close() noexcept;
     HRESULT draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        Rect source_rect, Rect render_rect) noexcept;
+        Rect source_rect, Rect render_rect, PresentView view = PresentView::Uniform) noexcept;
     HRESULT present(const FrameCounters& counters = {}) noexcept;
     ID3D11Texture2D* back_buffer() const noexcept { return back_buffer_.Get(); }
     DisplaySize render_size() const noexcept { return {render_width_, render_height_}; }
     DisplaySize output_size() const noexcept { return {output_width_, output_height_}; }
+    unsigned ui_scale() const noexcept { return ui_scale_; }
     DisplayMode display_mode() const noexcept { return mode_; }
     std::optional<unsigned> max_fps() const noexcept { return max_fps_; }
     void set_show_fps(unsigned show) noexcept { show_fps_ = show; fps_overlay_.reset(); }
@@ -63,6 +65,7 @@ private:
     bool vsync_ = true;
     bool allow_tearing_ = false;
     unsigned show_fps_ = 0;
+    unsigned ui_scale_ = 1;
     Upscaler upscaler_ = Upscaler::PresentSharp;
     NisScaler nis_scaler_;
     FpsOverlay fps_overlay_;

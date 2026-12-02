@@ -221,6 +221,10 @@ struct ViewState {
 };
 ViewState view_state;
 bool fast_forward_overlay = false;
+// The screen shows a full-screen image without the sidebar, such as the fast-forward map. Set by a full-surface
+// copy of a non-screen texture onto the screen, cleared when the sidebar or top bar artwork is drawn again. The
+// screen keeps its contents between frames, so this state lasts until the game draws its chrome.
+bool full_screen_view = false;
 HMODULE aim_library = nullptr;
 HMODULE archive_library = nullptr;
 bool hardware_initialized = false;
@@ -339,10 +343,9 @@ bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
     try {
         const auto directory = game_directory();
         if (directory.empty()) return false;
-        const bool wqhd = size.width == 2560;
+        // One asset per game width: the supported display widths, plus 2276 for 2560x1440 with ui_scale=2.
         const auto asset_path = directory / L"renderer-assets" / L"fast-forward-map" /
-            (wqhd ? L"Vollansichtskarte2560.bmp" :
-                size.width == 1600 ? L"Vollansichtskarte1600.bmp" : L"Vollansichtskarte1920.bmp");
+            (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
         std::error_code error;
         const auto asset_size = std::filesystem::file_size(asset_path, error);
         constexpr std::uintmax_t maximum_asset_size = 32u * 1024u * 1024u;
@@ -354,11 +357,12 @@ bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
             static_cast<std::size_t>(input.gcount()) != encoded.size()) return false;
 
         const auto result = pixels ? decoder.decode(name, encoded, image) : decoder.inspect(name, encoded, image);
-        const auto expected_format = wqhd ? (pixels ? sgl::ImageFormat::Bgr24 : sgl::ImageFormat::Bgra32) : sgl::ImageFormat::Indexed8;
+        // The QHD assets are true color, the others 8-bit.
+        const auto true_color_format = pixels ? sgl::ImageFormat::Bgr24 : sgl::ImageFormat::Bgra32;
         const auto source_width = size.width;
         const auto source_height = size.height;
         if (FAILED(result) || image.width != source_width || image.height != source_height ||
-            image.format != expected_format ||
+            (image.format != true_color_format && image.format != sgl::ImageFormat::Indexed8) ||
             (!image.palette.empty() && image.palette.size() != 1024)) return false;
 
         const auto pixel_size = sgl::bytes_per_pixel(image.format);
@@ -769,7 +773,7 @@ void commit_resolution_textures(std::vector<ResolutionTextureReplacement>& repla
 }
 
 static bool resize_screen(sgl::DisplaySize size) noexcept {
-    if (!screen || !sgl::is_supported_display_size(size)) return false;
+    if (!screen || !sgl::is_supported_game_size(size, sgl::active_ui_scale())) return false;
     auto offscreen = textures.find(screen->offscreen);
     auto display = textures.find(screen->display);
     if (offscreen == textures.end() || display == textures.end()) return false;
@@ -802,7 +806,8 @@ static bool resize_screen(sgl::DisplaySize size) noexcept {
 
 sgl::DisplayApplyResult sgl::apply_options_display_resolution(std::string& error) {
     error.clear();
-    const auto size = pending_game_resolution();
+    const auto display = pending_game_resolution();
+    const auto size = game_size_for_display(display, active_ui_scale());
     try {
         {
             std::lock_guard<TexturesMutex> lock(textures_mutex);
@@ -815,7 +820,7 @@ sgl::DisplayApplyResult sgl::apply_options_display_resolution(std::string& error
                 return DisplayApplyResult::Failed;
             }
         }
-        if (!save_display_config(display_config_path, size, surface_renderer.display_mode(), error)) {
+        if (!save_display_config(display_config_path, display, surface_renderer.display_mode(), error)) {
             try {
                 error = "The resolution changed for this session, but high_res.ini could not be saved: " + error;
             } catch (...) {
@@ -1343,6 +1348,7 @@ static void destroy_screen() {
     ++textures_generation;
     surface_renderer.close_screen();
     screen.reset();
+    full_screen_view = false;
 }
 
 extern "C" void __cdecl sgl_DestroyActiveScreen() {
@@ -1360,13 +1366,13 @@ extern "C" int __cdecl sgl_SwitchScreenMode(const std::uint32_t* requested_mode)
     // switch the game to it.
     if (!logical_layout) {
         const auto chosen = sgl::current_game_resolution();
-        if (sgl::is_supported_display_size(chosen)) {
+        if (sgl::is_supported_game_size(chosen, sgl::active_ui_scale())) {
             width = chosen.width;
             height = chosen.height;
         }
     }
     const sgl::DisplaySize requested_size{width, height};
-    if (!logical_layout && !sgl::is_supported_display_size(requested_size)) return 0;
+    if (!logical_layout && !sgl::is_supported_game_size(requested_size, sgl::active_ui_scale())) return 0;
     {
         std::lock_guard<TexturesMutex> lock(textures_mutex);
         if (!screen) return 0;
@@ -1403,8 +1409,14 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     fast_forward_overlay = false;
     sgl::refresh_accelerated_map_layout();
     const auto& output = *textures.at(screen->display);
-    if (FAILED(surface_renderer.present(screen->display, output.image))) sgl::unimplemented("sgl_SwapBuffer D3D11");
     const auto render_size = surface_renderer.screen_size();
+    // Classic menus keep their own logical screen; only game views at the render size have the sidebar.
+    const bool game_view = static_cast<unsigned>(view_state.logical_width) == render_size.width &&
+        static_cast<unsigned>(view_state.logical_height) == render_size.height;
+    const auto view = !game_view ? sgl::PresentView::Uniform :
+        full_screen_view ? sgl::PresentView::Fill : sgl::PresentView::ScaledSidebar;
+    if (FAILED(surface_renderer.present(screen->display, output.image, view))) sgl::unimplemented("sgl_SwapBuffer D3D11");
+    sgl::set_mouse_input_layout(view, surface_renderer.ui_scale());
     sgl::update_mouse_input_transform(static_cast<unsigned>(view_state.logical_width),
         static_cast<unsigned>(view_state.logical_height), render_size.width, render_size.height);
     return 0;
@@ -2460,6 +2472,13 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
 
     if (full_map) fast_forward_overlay = true;
     else if (fast_forward_overlay && _stricmp(src.name.c_str(), "images/Banner_klein.tga") == 0) fast_forward_overlay = false;
+    if (is_screen_texture(render_destination)) {
+        if (!is_screen_texture(render_source) && sx == 0 && sy == 0 && dx == 0 && dy == 0 && width == dw &&
+            height == dh && width == view_state.logical_width && height == view_state.logical_height)
+            full_screen_view = true;
+        else if (full_screen_view && is_game_chrome(src.name))
+            full_screen_view = false;
+    }
 
     sgl::ScreenTransform destination_transform;
     const bool destination_mapped = make_screen_transform(render_destination, dst.image, destination_transform);

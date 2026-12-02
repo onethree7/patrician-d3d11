@@ -62,9 +62,30 @@ int wmain() {
     sgl::update_mouse_input_transform(1280, 1024, 1280, 1024);
     const bool outside_drag_release_clamped = mapped(window, WM_LBUTTONUP, MAKELPARAM(100, 720), 0, 512);
 
+    // ui_scale=2 at 2560x1440: a 2276x1440 game surface, its view 1:1 and its sidebar doubled on the right.
+    sgl::update_mouse_input_transform(2276, 1440, 2276, 1440);
+    sgl::set_mouse_input_layout(sgl::PresentView::ScaledSidebar, 2);
+    const bool scaled_sidebar_mapped =
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 700), 100, 700) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(1991, 1439), 1991, 1439) &&
+        mapped(window, WM_LBUTTONDOWN, MAKELPARAM(1992, 0), 1992, 0) &&
+        mapped(window, WM_LBUTTONUP, MAKELPARAM(2000, 600), 1996, 300) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 1439), 2275, 719);
+    int sidebar_x = 2000, sidebar_y = 300;
+    const bool sidebar_point_to_client = sgl::map_game_point_to_client(sidebar_x, sidebar_y) &&
+        sidebar_x == 2009 && sidebar_y == 601;
+    // A full-screen view without the sidebar is stretched across the canvas.
+    sgl::set_mouse_input_layout(sgl::PresentView::Fill, 2);
+    const bool fill_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 720), 2275, 720) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(0, 0), 0, 0);
+    sgl::set_mouse_input_layout(sgl::PresentView::Uniform, 2);
+    const bool uniform_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(142, 720), 0, 720) &&
+        mapped(window, WM_LBUTTONDOWN, MAKELPARAM(2417, 720), 2275, 720);
+
     sgl::remove_mouse_input_transform();
     DestroyWindow(window);
 
     return outside_down_blocked && outside_move_clamped && inside_down_mapped && outside_up_clamped &&
-        mode_edges_mapped && outside_drag_release_clamped ? 0 : 3;
+        mode_edges_mapped && outside_drag_release_clamped && scaled_sidebar_mapped && sidebar_point_to_client &&
+        fill_mapped && uniform_mapped ? 0 : 3;
 }

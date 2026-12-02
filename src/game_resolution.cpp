@@ -121,9 +121,15 @@ const char* const resolution_labels[] = {
     resolution_1280, resolution_1600, resolution_1920, resolution_2560
 };
 
+// The game surface for a display size (narrower with ui_scale; see display_config).
+sgl::DisplaySize game_size(std::uint32_t index) noexcept {
+    return sgl::game_size_for_display(supported_sizes[index], sgl::active_ui_scale());
+}
+
 std::uint32_t resolution_index(std::uint32_t width, std::uint32_t height) noexcept {
     for (std::uint32_t index = 0; index < supported_sizes.size(); ++index) {
-        if (supported_sizes[index].width == width && supported_sizes[index].height == height) return index;
+        const auto size = game_size(index);
+        if (size.width == width && size.height == height) return index;
     }
     return 0;
 }
@@ -566,15 +572,16 @@ int __cdecl decode_accelerated_map(void* image, const char* path, std::uint8_t* 
     if (replacement.empty() || replacement.size() > LONG_MAX) return 0;
     const int result = original(image, path, const_cast<std::uint8_t*>(replacement.data()),
         static_cast<long>(replacement.size()));
-    if (result) sgl::set_fast_forward_map_source_size(supported_sizes[index]);
+    if (result) sgl::set_fast_forward_map_source_size(game_size(index));
     return result;
 }
 
 bool load_accelerated_map_assets(const std::filesystem::path& executable, std::string& error) {
     const auto directory = executable.parent_path() / L"renderer-assets" / L"fast-forward-map";
     for (std::size_t index = 1; index < supported_sizes.size(); ++index) {
-        const auto filename = L"Vollansichtskarte" + std::to_wstring(supported_sizes[index].width) + L".bmp";
-        if (!read_map_asset(directory / filename, supported_sizes[index], accelerated_map_assets[index])) {
+        const auto size = game_size(index);
+        const auto filename = L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp";
+        if (!read_map_asset(directory / filename, size, accelerated_map_assets[index])) {
             error = "Fast-forward map asset is missing or invalid: " + (directory / filename).string();
             accelerated_map_assets = {};
             return false;
@@ -790,7 +797,7 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
 }
 
 bool sgl::update_game_resolution(DisplaySize size) noexcept {
-    if (!is_supported_display_size(size)) return false;
+    if (!is_supported_game_size(size, active_ui_scale())) return false;
     if (game) {
         game_width = size.width;
         game_height = size.height;

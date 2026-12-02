@@ -2,6 +2,7 @@
 
 #include "screen_transform.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 
@@ -12,6 +13,46 @@ std::atomic<unsigned> logical_width{0};
 std::atomic<unsigned> logical_height{0};
 std::atomic<unsigned> render_width{0};
 std::atomic<unsigned> render_height{0};
+std::atomic<sgl::PresentView> present_view{sgl::PresentView::Uniform};
+std::atomic<unsigned> present_ui_scale{1};
+
+// Game (logical) coordinates reach the client in three steps: the logical screen is fitted into the render surface,
+// the render surface is arranged on the presented canvas (PresentLayout), and the canvas is fitted into the client,
+// which the presentation back buffer always matches.
+struct CoordinateChain {
+    sgl::ScreenTransform logical_to_render;
+    sgl::PresentLayout layout;
+    sgl::ScreenTransform canvas_to_client;
+};
+
+bool make_chain(unsigned client_width, unsigned client_height, CoordinateChain& chain) noexcept {
+    const unsigned render_w = render_width.load(std::memory_order_relaxed);
+    const unsigned render_h = render_height.load(std::memory_order_relaxed);
+    return sgl::ScreenTransform::create(logical_width.load(std::memory_order_relaxed),
+            logical_height.load(std::memory_order_relaxed), render_w, render_h, chain.logical_to_render) &&
+        sgl::PresentLayout::create(present_view.load(std::memory_order_relaxed), {render_w, render_h},
+            present_ui_scale.load(std::memory_order_relaxed), chain.layout) &&
+        sgl::ScreenTransform::create(chain.layout.canvas.width, chain.layout.canvas.height, client_width,
+            client_height, chain.canvas_to_client);
+}
+
+// Client pixel to game coordinates, clamped to the logical screen; reports whether the point is drawable.
+bool client_to_game(const CoordinateChain& chain, float client_x, float client_y, unsigned client_width,
+    unsigned client_height, float& game_x, float& game_y) noexcept {
+    float canvas_x = 0.0f, canvas_y = 0.0f, render_x = 0.0f, render_y = 0.0f;
+    bool inside = chain.canvas_to_client.inverse_client_point(client_x, client_y, client_width, client_height,
+        canvas_x, canvas_y);
+    inside = chain.layout.to_render(canvas_x, canvas_y, render_x, render_y) && inside;
+    const auto& transform = chain.logical_to_render;
+    const double x = (render_x - transform.offset_x) / transform.scale;
+    const double y = (render_y - transform.offset_y) / transform.scale;
+    inside = inside && x >= 0.0 && y >= 0.0 && x < transform.logical_width && y < transform.logical_height;
+    game_x = static_cast<float>(std::clamp(x, 0.0, static_cast<double>(transform.logical_width)));
+    game_y = static_cast<float>(std::clamp(y, 0.0, static_cast<double>(transform.logical_height)));
+    if (game_x >= transform.logical_width) game_x = std::nextafter(static_cast<float>(transform.logical_width), 0.0f);
+    if (game_y >= transform.logical_height) game_y = std::nextafter(static_cast<float>(transform.logical_height), 0.0f);
+    return inside;
+}
 
 bool has_client_coordinates(UINT message) noexcept {
     switch (message) {
@@ -58,18 +99,14 @@ bool map_mouse_message(MSG& message) noexcept {
     const LONG height = client.bottom - client.top;
     if (width <= 0 || height <= 0) return false;
 
-    // The presentation back buffer always matches the client area, so the client is the output.
-    sgl::ScreenTransform transform;
-    if (!sgl::ScreenTransform::create_composed(logical_width.load(std::memory_order_relaxed),
-        logical_height.load(std::memory_order_relaxed), render_width.load(std::memory_order_relaxed),
-        render_height.load(std::memory_order_relaxed), static_cast<unsigned>(width),
-        static_cast<unsigned>(height), transform)) return false;
+    CoordinateChain chain;
+    if (!make_chain(static_cast<unsigned>(width), static_cast<unsigned>(height), chain)) return false;
 
     const float client_x = static_cast<short>(LOWORD(message.lParam));
     const float client_y = static_cast<short>(HIWORD(message.lParam));
     float game_x = 0.0f;
     float game_y = 0.0f;
-    const bool inside_viewport = transform.inverse_client_point(client_x, client_y,
+    const bool inside_viewport = client_to_game(chain, client_x, client_y,
         static_cast<unsigned>(width), static_cast<unsigned>(height), game_x, game_y);
     if (!inside_viewport && is_mouse_button_down(message.message)) {
         message.message = WM_NULL;
@@ -133,6 +170,8 @@ void remove_mouse_input_transform() noexcept {
     if (mouse_message_hook) UnhookWindowsHookEx(mouse_message_hook);
     mouse_message_hook = nullptr;
     mouse_window = nullptr;
+    present_view.store(PresentView::Uniform, std::memory_order_relaxed);
+    present_ui_scale.store(1, std::memory_order_relaxed);
     logical_width.store(0, std::memory_order_relaxed);
     logical_height.store(0, std::memory_order_relaxed);
     render_width.store(0, std::memory_order_relaxed);
@@ -142,16 +181,23 @@ void remove_mouse_input_transform() noexcept {
 bool map_game_point_to_client(int& x, int& y) noexcept {
     RECT client{};
     if (!mouse_window || !GetClientRect(mouse_window, &client)) return false;
-    ScreenTransform transform;
-    if (!ScreenTransform::create_composed(logical_width.load(std::memory_order_relaxed),
-        logical_height.load(std::memory_order_relaxed), render_width.load(std::memory_order_relaxed),
-        render_height.load(std::memory_order_relaxed), static_cast<unsigned>(client.right - client.left),
-        static_cast<unsigned>(client.bottom - client.top), transform)) return false;
-    const Rect mapped = transform.map({static_cast<float>(x), static_cast<float>(y),
+    CoordinateChain chain;
+    if (!make_chain(static_cast<unsigned>(client.right - client.left),
+        static_cast<unsigned>(client.bottom - client.top), chain)) return false;
+    const Rect render = chain.logical_to_render.map({static_cast<float>(x), static_cast<float>(y),
         static_cast<float>(x) + 1.0f, static_cast<float>(y) + 1.0f});
-    x = static_cast<int>(std::floor((mapped.left + mapped.right) * 0.5f));
-    y = static_cast<int>(std::floor((mapped.top + mapped.bottom) * 0.5f));
+    float canvas_x = 0.0f, canvas_y = 0.0f;
+    if (!chain.layout.to_canvas((render.left + render.right) * 0.5f, (render.top + render.bottom) * 0.5f,
+        canvas_x, canvas_y)) return false;
+    const Rect mapped = chain.canvas_to_client.map({canvas_x, canvas_y, canvas_x, canvas_y});
+    x = static_cast<int>(std::floor(mapped.left));
+    y = static_cast<int>(std::floor(mapped.top));
     return true;
+}
+
+void set_mouse_input_layout(PresentView view, unsigned ui_scale) noexcept {
+    present_view.store(view, std::memory_order_relaxed);
+    present_ui_scale.store(ui_scale ? ui_scale : 1, std::memory_order_relaxed);
 }
 
 }
