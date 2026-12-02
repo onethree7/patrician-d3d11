@@ -1407,6 +1407,104 @@ extern "C" void __cdecl sgl_ShotDown() {
     display_config_path.clear();
 }
 
+// Window coverage. The game draws a window once and leaves its rectangle out of the view's redraws, so pixels the window
+// leaves transparent (the ragged edges of a scroll) keep the view from when it opened. With an enlarged interface,
+// every draw to the screen inside a visible game window is repeated on a coverage texture of the screen's size, which
+// is cleared where a window appears. The presentation shows the live view at native size where an enlarged window
+// covers nothing. The window list is refreshed at the first screen draw of a frame and at every large draw outside
+// the known windows, such as the background a newly opened window draws first. A window counts as covered only when
+// it drew in the frame it was found in; one found without drawing was drawn before and is enlarged whole.
+enum class Coverage : std::uint8_t { Pending, Covered, Unknown };
+static void* window_coverage = nullptr;
+static std::array<RECT, sgl::max_present_windows> coverage_windows{};
+static std::array<Coverage, sgl::max_present_windows> coverage_states{};
+static std::size_t coverage_window_count = 0;
+static bool coverage_windows_current = false;
+
+static Texture* coverage_texture() {
+    if (!window_coverage) return nullptr;
+    const auto found = textures.find(window_coverage);
+    return found == textures.end() ? nullptr : found->second.get();
+}
+
+static void refresh_coverage_windows() {
+    coverage_windows_current = true;
+    std::array<RECT, sgl::max_present_windows> windows{};
+    std::size_t count = 0;
+    const auto render = surface_renderer.screen_size();
+    const bool game_view = static_cast<unsigned>(view_state.logical_width) == render.width &&
+        static_cast<unsigned>(view_state.logical_height) == render.height;
+    if (surface_renderer.ui_scale() > 1 && game_view && !full_screen_view) count = sgl::visible_game_windows(windows);
+    Texture* coverage = coverage_texture();
+    if (count && (!coverage || coverage->image.width != render.width || coverage->image.height != render.height)) {
+        if (coverage) {
+            surface_renderer.forget(window_coverage);
+            textures.erase(window_coverage);
+            ++textures_generation;
+        }
+        window_coverage = nullptr;
+        coverage_window_count = 0;
+        coverage = nullptr;
+        if (render.width <= 0xffff && render.height <= 0xffff) {
+            if (auto texture = make_memory_texture(static_cast<std::uint16_t>(render.width),
+                    static_cast<std::uint16_t>(render.height), 0)) {
+                void* handle = texture->header.data();
+                try {
+                    coverage = textures.emplace(handle, std::move(texture)).first->second.get();
+                    window_coverage = handle;
+                } catch (const std::bad_alloc&) {}
+            }
+        }
+    }
+    if (!coverage) count = 0;
+    std::array<Coverage, sgl::max_present_windows> states{};
+    for (std::size_t index = 0; index < count; ++index) {
+        bool known = false;
+        for (std::size_t old = 0; old < coverage_window_count && !known; ++old) {
+            known = EqualRect(&windows[index], &coverage_windows[old]) != FALSE;
+            if (known) states[index] = coverage_states[old];
+        }
+        if (known) continue;
+        states[index] = Coverage::Pending;
+        RECT area = windows[index];
+        if (!intersect_with(area, {0, 0, static_cast<LONG>(coverage->image.width),
+            static_cast<LONG>(coverage->image.height)})) continue;
+        for (LONG row = area.top; row < area.bottom; ++row)
+            std::memset(coverage->image.pixels.data() + static_cast<std::size_t>(row) * coverage->image.pitch +
+                static_cast<std::size_t>(area.left) * 4, 0, static_cast<std::size_t>(area.right - area.left) * 4);
+        surface_renderer.upload_region(window_coverage, coverage->image, area);
+    }
+    coverage_windows = windows;
+    coverage_states = states;
+    coverage_window_count = count;
+}
+
+// The coverage texture for a draw to the screen that may draw a window (destination in screen pixels), or null.
+static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
+    if (!screen || !is_screen_texture(render_destination)) return nullptr;
+    bool refresh = !coverage_windows_current;
+    if (!refresh && destination.right - destination.left >= 100 && destination.bottom - destination.top >= 100) {
+        refresh = true;
+        for (std::size_t index = 0; index < coverage_window_count && refresh; ++index) {
+            const RECT& window = coverage_windows[index];
+            refresh = !(destination.left >= window.left && destination.top >= window.top &&
+                destination.right <= window.right && destination.bottom <= window.bottom);
+        }
+    }
+    if (refresh) refresh_coverage_windows();
+    return coverage_window_count ? coverage_texture() : nullptr;
+}
+
+// Calls draw with each part of clip inside a coverage window.
+template <typename Draw> static void cover_windows(const RECT& clip, Draw&& draw) {
+    for (std::size_t index = 0; index < coverage_window_count; ++index) {
+        RECT part = clip;
+        if (!intersect_with(part, coverage_windows[index])) continue;
+        if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Covered;
+        draw(part);
+    }
+}
+
 extern "C" void* __cdecl sgl_SetRenderDest(void* handle);
 extern "C" int __cdecl sgl_Set2dClippingMode(int mode);
 
@@ -1488,8 +1586,9 @@ void draw_cursor_on(const sgl::GameCursorDraw& cursor, void* target, std::int32_
 
 // Composes the frame, draws the cursor at the output position of the game's mouse position, and presents.
 bool present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::PresentFrame& frame,
-    const sgl::PresentLayout& layout, const sgl::GameCursorDraw& cursor) {
-    if (FAILED(surface_renderer.compose(screen->display, textures.at(screen->display)->image, frame))) return false;
+    const sgl::PresentLayout& layout, const sgl::GameCursorDraw& cursor, const sgl::CoverageSource& coverage) {
+    if (FAILED(surface_renderer.compose(screen->display, textures.at(screen->display)->image, frame, &coverage)))
+        return false;
     // The mouse position is in logical screen coordinates; menus map their logical screen into the render surface.
     sgl::ScreenTransform logical_to_render;
     if (!make_screen_transform(screen->display, textures.at(screen->display)->image, logical_to_render)) return false;
@@ -1533,9 +1632,20 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     const auto render_size = surface_renderer.screen_size();
     const sgl::PresentFrame frame = present_frame(true);
     const auto cursor = std::exchange(deferred_cursor, std::nullopt);
+    sgl::CoverageSource coverage;
+    if (Texture* const covered = coverage_window_count ? coverage_texture() : nullptr) {
+        coverage.id = window_coverage;
+        coverage.image = &covered->image;
+        for (std::size_t index = 0; index < coverage_window_count; ++index) {
+            if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Unknown;
+            if (coverage_states[index] == Coverage::Covered) coverage.windows[coverage.count++] = coverage_windows[index];
+        }
+    }
+    // The next frame looks up its windows again at its first screen draw.
+    coverage_windows_current = false;
     sgl::PresentLayout layout;
     if (cursor && cursor_over_output(frame, layout)) {
-        if (!present_with_cursor(lock, frame, layout, *cursor)) sgl::unimplemented("sgl_SwapBuffer D3D11");
+        if (!present_with_cursor(lock, frame, layout, *cursor, coverage)) sgl::unimplemented("sgl_SwapBuffer D3D11");
     } else {
         // The layout changed after the cursor draw was taken over: the cursor goes where the game would have put it.
         if (cursor) {
@@ -1544,7 +1654,7 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
             draw_cursor_on(*cursor, display, cursor->arguments[1], cursor->arguments[2]);
             lock.lock();
         }
-        if (FAILED(surface_renderer.present(screen->display, textures.at(screen->display)->image, frame)))
+        if (FAILED(surface_renderer.present(screen->display, textures.at(screen->display)->image, frame, &coverage)))
             sgl::unimplemented("sgl_SwapBuffer D3D11");
     }
     sgl::set_mouse_input_layout(frame, surface_renderer.ui_scale());
@@ -2293,6 +2403,7 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
             static_cast<float>(fill.right), static_cast<float>(fill.bottom)};
         sgl::ScreenTransform clip_transform;
         const bool clip_mapped = make_screen_transform(render_destination, image, clip_transform);
+        Texture* const coverage = coverage_for_screen_draw(clip_mapped ? clip_transform.map(target_rect) : target_rect);
         const auto fill_clip = [&](const RECT& clip) {
             RECT region{std::max(fill.left, clip.left), std::max(fill.top, clip.top),
                 std::min(fill.right, clip.right), std::min(fill.bottom, clip.bottom)};
@@ -2302,6 +2413,10 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
                 target_rect, region, std::nullopt, blend, &failure_stage, modulation,
                 sgl::Sampling::SglFixedPoint, line)))
                 sgl::unimplemented(failure_stage ? failure_stage : "sgl_FillSolidRect D3D11 fill");
+            if (coverage) cover_windows(region, [&](const RECT& part) {
+                surface_renderer.draw(fill_source, *fill_source, window_coverage, coverage->image, {0, 0, 1, 1},
+                    target_rect, part, std::nullopt, blend, nullptr, modulation, sgl::Sampling::SglFixedPoint, line);
+            });
         };
         if (only_clip) {
             RECT mapped{};
@@ -2651,6 +2766,7 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
     const auto key = src.keyed && (keyed_copy || (indexed && blend_mode == sgl::BlendMode::Alpha))
         ? std::optional<std::uint32_t>(src.key) : std::nullopt;
     const std::uint32_t modulation = blend_mode == sgl::BlendMode::Opaque ? 0xffffffffu : constant_color;
+    Texture* const coverage = full_map ? nullptr : coverage_for_screen_draw(mapped_destination);
     for (const RECT& clip : clips) {
         if (mapped_destination.left >= static_cast<float>(clip.right) ||
             mapped_destination.top >= static_cast<float>(clip.bottom) ||
@@ -2670,6 +2786,10 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
                 mapped_destination.left, mapped_destination.top, mapped_destination.right, mapped_destination.bottom);
             sgl::unimplemented(message);
         }
+        if (coverage) cover_windows(clip, [&](const RECT& part) {
+            surface_renderer.draw(src.header.data(), src.image, window_coverage, coverage->image, src_rect,
+                mapped_destination, part, key, blend_mode, nullptr, modulation, sampling);
+        });
     }
     unlock_texture(src);
 }
@@ -2743,6 +2863,7 @@ extern "C" int __cdecl sgl_DrawBitmapRectWithAlphaMask(std::uint32_t mask_handle
         unlock_texture(src);
         sgl::unimplemented("sgl_DrawBitmapRectWithAlphaMask mask lock");
     }
+    Texture* const coverage = coverage_for_screen_draw(mapped_target);
     for (const RECT& clip : clips) {
         if (mapped_target.left >= static_cast<float>(clip.right) ||
             mapped_target.top >= static_cast<float>(clip.bottom) ||
@@ -2763,6 +2884,10 @@ extern "C" int __cdecl sgl_DrawBitmapRectWithAlphaMask(std::uint32_t mask_handle
                 mapped_target.left, mapped_target.top, mapped_target.right, mapped_target.bottom);
             sgl::unimplemented(message);
         }
+        if (coverage) cover_windows(clip, [&](const RECT& part) {
+            surface_renderer.draw_masked(render_source, src.image, mask_id, alpha.image, window_coverage,
+                coverage->image, source_rect, mapped_target, part, constant_color);
+        });
     }
     if (!mask_is_source) unlock_texture(alpha);
     unlock_texture(src);
@@ -2920,6 +3045,16 @@ static void blit_bitmap(int sx, int sy, int dx, int dy, int width, int height, s
         surface_renderer.copy_within(render_destination, dst.image, source_rect, target_rect, bounds, &failure_stage) :
         surface_renderer.draw(render_source, src.image, render_destination, dst.image, source_rect, target_rect, bounds,
             std::nullopt, sgl::BlendMode::Opaque, &failure_stage);
+    // Copies between the screen surfaces only move what is already there.
+    if (SUCCEEDED(result) && !source_is_screen) {
+        if (Texture* const coverage = coverage_for_screen_draw(target_rect)) cover_windows(bounds, [&](const RECT& part) {
+            RECT copied{static_cast<LONG>(target_rect.left), static_cast<LONG>(target_rect.top),
+                static_cast<LONG>(target_rect.right), static_cast<LONG>(target_rect.bottom)};
+            if (intersect_with(copied, part))
+                surface_renderer.draw(render_source, src.image, window_coverage, coverage->image, source_rect,
+                    target_rect, copied, std::nullopt, sgl::BlendMode::Opaque);
+        });
+    }
     unlock_texture(src);
     if (FAILED(result)) {
         char draw_message[160]{};

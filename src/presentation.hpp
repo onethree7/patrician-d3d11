@@ -16,6 +16,14 @@ struct ScreenTransform;
 // aspect-correct size within the available client area. Returns {0, 0} when nothing fits.
 SIZE fit_windowed_client(UINT render_width, UINT render_height, LONG available_width, LONG available_height) noexcept;
 
+// The game windows of a frame whose draws were all repeated on a coverage texture (memory_texture: window coverage),
+// as render-surface rectangles, and that texture.
+struct WindowCoverage {
+    ID3D11ShaderResourceView* view = nullptr;
+    std::array<RECT, max_present_windows> windows{};
+    std::size_t count = 0;
+};
+
 class Presentation {
 public:
     Presentation() = default;
@@ -29,7 +37,7 @@ public:
     HRESULT set_render_size(UINT width, UINT height) noexcept;
     void close() noexcept;
     HRESULT draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        Rect source_rect, Rect render_rect, const PresentFrame& frame = {}) noexcept;
+        Rect source_rect, Rect render_rect, const PresentFrame& frame = {}, const WindowCoverage& coverage = {}) noexcept;
     // Drops the saved game view that menus are shown on (for menus that are not opened from a game).
     void forget_game_frame() noexcept;
     HRESULT present(const FrameCounters& counters = {}) noexcept;
@@ -48,7 +56,8 @@ private:
     HRESULT create_back_buffer() noexcept;
     HRESULT sync_windowed_buffers() noexcept;
     HRESULT draw_layout(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        const PresentLayout& layout, const ScreenTransform& transform, PresentView view) noexcept;
+        const PresentLayout& layout, const ScreenTransform& transform, PresentView view,
+        const WindowCoverage& coverage) noexcept;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<IDXGISwapChain> swap_chain_;
@@ -66,24 +75,13 @@ private:
     std::array<RegionCopy, std::tuple_size_v<decltype(PresentLayout::regions)>> region_copies_;
     HRESULT copy_region(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, std::size_t index,
         RECT pixels, ID3D11ShaderResourceView*& copy) noexcept;
-    // Game windows are drawn once and then left out of the view's redraws, so their transparent parts (the ragged
-    // edges of a scroll) keep the view as it was when they opened. When a window first appears, the pixels under its
-    // rectangle in the previous frame are kept; pixels of the window that still equal them are its transparent parts
-    // and show the live view at native size instead of being enlarged.
-    struct WindowBackground {
-        RECT rect{};
-        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
-        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
-    };
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> previous_surface_;
-    std::array<WindowBackground, max_present_windows> window_backgrounds_;
+    // Over an enlarged window, the view at native size where the window covers nothing (memory_texture: window
+    // coverage).
     Microsoft::WRL::ComPtr<ID3D11VertexShader> margin_vertex_shader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> margin_pixel_shader_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> margin_constants_;
-    ID3D11ShaderResourceView* window_background(ID3D11DeviceContext* context, ID3D11Texture2D* surface,
-        RECT rect, std::array<bool, max_present_windows>& used) noexcept;
     HRESULT draw_window_margins(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        ID3D11ShaderResourceView* background, const PresentRegion& window, const PresentRegion& view) noexcept;
+        ID3D11ShaderResourceView* coverage, const PresentRegion& window, const PresentRegion& view) noexcept;
     UINT render_width_ = 0;
     UINT render_height_ = 0;
     UINT output_width_ = 0;

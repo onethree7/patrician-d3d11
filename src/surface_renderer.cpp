@@ -725,8 +725,9 @@ std::optional<unsigned> SurfaceRenderer::max_fps() const noexcept {
     return presentation_.max_fps();
 }
 
-HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, const PresentFrame& frame) noexcept {
-    const HRESULT hr = compose(id, image, frame);
+HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, const PresentFrame& frame,
+    const CoverageSource* coverage) noexcept {
+    const HRESULT hr = compose(id, image, frame, coverage);
     return FAILED(hr) ? hr : present_composed();
 }
 
@@ -785,7 +786,8 @@ HRESULT SurfaceRenderer::copy_to_output(void* id, const DecodedImage& image, REC
     return S_OK;
 }
 
-HRESULT SurfaceRenderer::compose(void* id, const DecodedImage& image, const PresentFrame& frame) noexcept {
+HRESULT SurfaceRenderer::compose(void* id, const DecodedImage& image, const PresentFrame& frame,
+    const CoverageSource* coverage) noexcept {
     if (!id || image.format != ImageFormat::Bgra32 || image.pixels.empty() || !presentation_.back_buffer()) return E_INVALIDARG;
     Surface* source = nullptr;
     HRESULT hr = surface(id, image, source);
@@ -798,9 +800,20 @@ HRESULT SurfaceRenderer::compose(void* id, const DecodedImage& image, const Pres
     context_->PSSetShaderResources(0, 5, empty);
     hr = upload_cpu_image(*source, image);
     if (FAILED(hr)) return hr;
+    WindowCoverage windows;
+    if (coverage && coverage->id && coverage->image && coverage->count) {
+        Surface* covered = nullptr;
+        if (SUCCEEDED(surface(coverage->id, *coverage->image, covered)) &&
+            SUCCEEDED(upload_cpu_image(*covered, *coverage->image))) {
+            windows.view = covered->view.Get();
+            windows.windows = coverage->windows;
+            windows.count = coverage->count;
+        }
+        // The lookup may have added a surface; the source reference stays valid in the node-based map.
+    }
     hr = presentation_.draw(context_.Get(), compositor_, source->view.Get(),
         {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)},
-        {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)}, frame);
+        {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)}, frame, windows);
     // Draws over the composed output bind their own state.
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     compositor_.invalidate_renderer_bindings();

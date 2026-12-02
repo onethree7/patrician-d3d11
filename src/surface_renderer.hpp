@@ -8,6 +8,14 @@
 
 namespace sgl {
 
+// A coverage texture (memory_texture: window coverage) and the windows it covers, for compose().
+struct CoverageSource {
+    void* id = nullptr;
+    const DecodedImage* image = nullptr;
+    std::array<RECT, max_present_windows> windows{};
+    std::size_t count = 0;
+};
+
 class SurfaceRenderer {
 public:
     HRESULT initialize() noexcept;
@@ -47,10 +55,12 @@ public:
     DisplaySize output_size() const noexcept;
     DisplayMode display_mode() const noexcept;
     std::optional<unsigned> max_fps() const noexcept;
-    HRESULT present(void* id, const DecodedImage& image, const PresentFrame& frame = {}) noexcept;
+    HRESULT present(void* id, const DecodedImage& image, const PresentFrame& frame = {},
+        const CoverageSource* coverage = nullptr) noexcept;
     // present() in two steps, for drawing over the composed output: compose() draws the frame into the back buffer,
     // present_composed() shows it.
-    HRESULT compose(void* id, const DecodedImage& image, const PresentFrame& frame = {}) noexcept;
+    HRESULT compose(void* id, const DecodedImage& image, const PresentFrame& frame = {},
+        const CoverageSource* coverage = nullptr) noexcept;
     HRESULT present_composed() noexcept;
     // Copies a region between the composed back buffer and the same pixels of a BGRA surface of the output's size.
     HRESULT copy_output_to(void* id, const DecodedImage& image, RECT region) noexcept;
