@@ -41,6 +41,19 @@ void set_fast_forward_map_source_size(DisplaySize size) noexcept;
 // The game's visible windows (dialogs, notifications, building pictures) inside the city or sea view, as game
 // screen rectangles in drawing order; at most windows.size(). Windows nested in another are left out.
 std::size_t visible_game_windows(std::array<RECT, max_present_windows>& windows) noexcept;
+// The game draws its mouse cursor as the last draw of a frame (FUN_004b8a40 calls the cursor object's method +0x9c
+// with -1, the cursor's top-left x and y, and 0) into the offscreen surface. With a scaled layout that surface is cut
+// into regions, so the renderer may take the draw over and repeat it at the cursor's place in the composed output.
+struct GameCursorDraw {
+    void* object = nullptr;
+    std::int32_t arguments[4]{};
+    // The game's mouse position (DAT_006dab50, DAT_006dab48), in game screen coordinates.
+    std::int32_t mouse_x = 0, mouse_y = 0;
+};
+// Implemented by the renderer: true takes the draw over, false lets the game draw as usual.
+bool defer_game_cursor(const GameCursorDraw& draw) noexcept;
+// Runs the game's cursor draw with the cursor's top-left at (x, y) of the current render destination.
+void draw_game_cursor(const GameCursorDraw& draw, std::int32_t x, std::int32_t y) noexcept;
 void adapt_game_chrome(const char* name, DecodedImage& image);
 void adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize size);
 }

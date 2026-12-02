@@ -726,6 +726,66 @@ std::optional<unsigned> SurfaceRenderer::max_fps() const noexcept {
 }
 
 HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, const PresentFrame& frame) noexcept {
+    const HRESULT hr = compose(id, image, frame);
+    return FAILED(hr) ? hr : present_composed();
+}
+
+HRESULT SurfaceRenderer::present_composed() noexcept {
+    flush_pending();
+    const FrameCounters counters = counters_;
+    counters_ = {};
+    return presentation_.present(counters);
+}
+
+namespace {
+bool output_region(const D3D11_TEXTURE2D_DESC& output, const D3D11_TEXTURE2D_DESC& surface, RECT region,
+    D3D11_BOX& box) noexcept {
+    if (output.Width != surface.Width || output.Height != surface.Height || output.Format != surface.Format ||
+        region.left < 0 || region.top < 0 || region.left >= region.right || region.top >= region.bottom ||
+        static_cast<UINT>(region.right) > output.Width || static_cast<UINT>(region.bottom) > output.Height) return false;
+    box = {static_cast<UINT>(region.left), static_cast<UINT>(region.top), 0,
+        static_cast<UINT>(region.right), static_cast<UINT>(region.bottom), 1};
+    return true;
+}
+}
+
+HRESULT SurfaceRenderer::copy_output_to(void* id, const DecodedImage& image, RECT region) noexcept {
+    ID3D11Texture2D* output = presentation_.back_buffer();
+    if (!id || !output || image.format != ImageFormat::Bgra32 || image.pixels.empty()) return E_INVALIDARG;
+    Surface* target = nullptr;
+    HRESULT hr = surface(id, image, target);
+    if (FAILED(hr)) return hr;
+    flush_pending();
+    hr = upload_cpu_image(*target, image);
+    if (FAILED(hr)) return hr;
+    D3D11_TEXTURE2D_DESC output_desc{};
+    output->GetDesc(&output_desc);
+    D3D11_BOX box{};
+    if (!output_region(output_desc, target->description, region, box)) return E_INVALIDARG;
+    context_->CopySubresourceRegion(target->texture.Get(), 0, box.left, box.top, 0, output, 0, &box);
+    auto& dirty = target->gpu_dirty;
+    dirty = dirty.left >= dirty.right || dirty.top >= dirty.bottom ? region :
+        RECT{std::min(dirty.left, region.left), std::min(dirty.top, region.top),
+            std::max(dirty.right, region.right), std::max(dirty.bottom, region.bottom)};
+    target->cpu_needs_readback = true;
+    return S_OK;
+}
+
+HRESULT SurfaceRenderer::copy_to_output(void* id, const DecodedImage& image, RECT region) noexcept {
+    ID3D11Texture2D* output = presentation_.back_buffer();
+    const auto found = surfaces_.find(id);
+    if (!output || found == surfaces_.end() || image.format != ImageFormat::Bgra32) return E_INVALIDARG;
+    // Queued draws to the surface come first.
+    flush_pending();
+    D3D11_TEXTURE2D_DESC output_desc{};
+    output->GetDesc(&output_desc);
+    D3D11_BOX box{};
+    if (!output_region(output_desc, found->second.description, region, box)) return E_INVALIDARG;
+    context_->CopySubresourceRegion(output, 0, box.left, box.top, 0, found->second.texture.Get(), 0, &box);
+    return S_OK;
+}
+
+HRESULT SurfaceRenderer::compose(void* id, const DecodedImage& image, const PresentFrame& frame) noexcept {
     if (!id || image.format != ImageFormat::Bgra32 || image.pixels.empty() || !presentation_.back_buffer()) return E_INVALIDARG;
     Surface* source = nullptr;
     HRESULT hr = surface(id, image, source);
@@ -741,10 +801,10 @@ HRESULT SurfaceRenderer::present(void* id, const DecodedImage& image, const Pres
     hr = presentation_.draw(context_.Get(), compositor_, source->view.Get(),
         {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)},
         {0, 0, static_cast<float>(image.width), static_cast<float>(image.height)}, frame);
-    if (FAILED(hr)) return hr;
-    const FrameCounters counters = counters_;
-    counters_ = {};
-    return presentation_.present(counters);
+    // Draws over the composed output bind their own state.
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    compositor_.invalidate_renderer_bindings();
+    return hr;
 }
 
 }

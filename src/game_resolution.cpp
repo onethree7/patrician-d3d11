@@ -37,6 +37,7 @@ void* after_city_name_1 = nullptr;
 void* after_city_name_2 = nullptr;
 void* after_city_name_3 = nullptr;
 void* after_city_name_area = nullptr;
+void* after_cursor_draw = nullptr;
 void* after_options_begin = nullptr;
 void* after_resolution_label = nullptr;
 void* after_color_depth_load = nullptr;
@@ -433,6 +434,35 @@ __declspec(naked) void city_name_area_hook() {
     }
 }
 
+bool __cdecl take_cursor_draw(void* object, const std::int32_t* arguments) noexcept {
+    sgl::GameCursorDraw draw;
+    draw.object = object;
+    std::memcpy(draw.arguments, arguments, sizeof(draw.arguments));
+    draw.mouse_x = *reinterpret_cast<const std::int32_t*>(0x6dab50);
+    draw.mouse_y = *reinterpret_cast<const std::int32_t*>(0x6dab48);
+    return sgl::defer_game_cursor(draw);
+}
+
+// Replaces "call [ebx + 0x9c]" at 0x4b8e11 (ECX: cursor object; four stack arguments, removed by the callee).
+__declspec(naked) void cursor_draw_hook() {
+    __asm {
+        push ecx
+        lea eax, [esp + 4]
+        push eax
+        push ecx
+        call take_cursor_draw
+        add esp, 8
+        pop ecx
+        test al, al
+        jnz taken
+        call dword ptr [ebx + 9ch]
+        jmp [after_cursor_draw]
+    taken:
+        add esp, 16
+        jmp [after_cursor_draw]
+    }
+}
+
 __declspec(naked) void begin_options_resolution_hook() {
     __asm {
         pushfd
@@ -482,6 +512,7 @@ const std::uint8_t width_bytes[] = {0xa1,0xe0,0xcc,0x6d,0};
 const std::uint8_t top_bar_width_bytes[] = {0x8b,0xe8,0x89,0x6c,0x24,0x14};
 const std::uint8_t city_name_center_bytes[] = {0x99,0x2b,0xc2,0xd1,0xf8,0x50};
 const std::uint8_t city_name_area_bytes[] = {0x99,0x2b,0xc2,0x8b,0xc8};
+const std::uint8_t cursor_draw_bytes[] = {0xff,0x93,0x9c,0x00,0x00,0x00};
 // Use the existing 1280-wide accelerated-map layout for every supported wider mode.
 constexpr std::uint32_t accelerated_map_width_branch_rva = 0x29ae0;
 constexpr std::array<std::uint8_t, 6> accelerated_map_width_branch_original = {
@@ -528,6 +559,7 @@ const Patch patches[] = {
     {0x289b7, city_name_center_bytes, sizeof(city_name_center_bytes), city_name_center_hook_2, &after_city_name_2},
     {0x28ac1, city_name_center_bytes, sizeof(city_name_center_bytes), city_name_center_hook_3, &after_city_name_3},
     {0x2b480, city_name_area_bytes, sizeof(city_name_area_bytes), city_name_area_hook, &after_city_name_area},
+    {0xb8e11, cursor_draw_bytes, sizeof(cursor_draw_bytes), cursor_draw_hook, &after_cursor_draw},
     {0x5e6e0, options_begin_bytes, sizeof(options_begin_bytes), begin_options_resolution_hook, &after_options_begin},
     {0x5eec9, resolution_label_bytes, sizeof(resolution_label_bytes), options_resolution_label_hook, &after_resolution_label},
     {0x5cf6e, color_depth_load_bytes, sizeof(color_depth_load_bytes), force_32bit_color_depth_on_load, &after_color_depth_load},
@@ -542,7 +574,8 @@ const Patch patches[] = {
     {0x601b9, apply_button_call_bytes, sizeof(apply_button_call_bytes), reinterpret_cast<void (*)()>(apply_options_resolution), nullptr, true}
 };
 constexpr std::size_t patch_start = 0x1000;
-constexpr std::size_t patch_end = 0x63ffd;
+// Covers every patched instruction above; the cursor draw at 0xb8e11 is the highest.
+constexpr std::size_t patch_end = 0xb8e17;
 constexpr std::size_t patch_span = patch_end - patch_start;
 
 bool sha256_matches(const unsigned char* data, std::size_t size, const std::array<std::uint8_t, 32>& expected) {
@@ -1001,6 +1034,13 @@ std::size_t sgl::visible_game_windows(std::array<RECT, max_present_windows>& win
         windows[count++] = rect;
     }
     return count;
+}
+
+void sgl::draw_game_cursor(const GameCursorDraw& draw, std::int32_t x, std::int32_t y) noexcept {
+    using Draw = void(__thiscall*)(void*, std::int32_t, std::int32_t, std::int32_t, std::int32_t);
+    const auto table = *static_cast<const std::uintptr_t*>(draw.object);
+    const auto function = *reinterpret_cast<const Draw*>(table + 0x9c);
+    function(draw.object, draw.arguments[0], x, y, draw.arguments[3]);
 }
 
 void sgl::adapt_game_chrome(const char* name, DecodedImage& image) {

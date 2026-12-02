@@ -23,6 +23,7 @@
 #include <memory>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -617,11 +618,14 @@ static void unlock_texture(Texture& texture) {
     }
 }
 
+// While set, the offscreen handles select this texture instead (the repeated cursor draw, which selects handle -1).
+static void* offscreen_redirect = nullptr;
+
 static void* screen_alias(void* handle) {
     const auto value = reinterpret_cast<std::intptr_t>(handle);
     if (value >= 0) return handle;
     if (!screen) sgl::unimplemented("screen handle without screen");
-    if (value == -1 || value == -4) return screen->offscreen;
+    if (value == -1 || value == -4) return offscreen_redirect ? offscreen_redirect : screen->offscreen;
     if (value == -3) return screen->display;
     sgl::unimplemented("screen handle");
 }
@@ -1403,12 +1407,20 @@ extern "C" void __cdecl sgl_ShotDown() {
     display_config_path.clear();
 }
 
-extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
-    std::lock_guard<TexturesMutex> lock(textures_mutex);
-    if (!screen || flags != 2) sgl::unimplemented("sgl_SwapBuffer state");
-    fast_forward_overlay = false;
-    sgl::refresh_accelerated_map_layout();
-    const auto& output = *textures.at(screen->display);
+extern "C" void* __cdecl sgl_SetRenderDest(void* handle);
+extern "C" int __cdecl sgl_Set2dClippingMode(int mode);
+
+namespace {
+// The game's cursor draw taken over for the next swap, and the output-sized surface on which it is repeated over the
+// composed output: the output's pixels around the cursor are copied to it, the game draws its cursor there with the
+// usual blending, and the pixels are copied back.
+std::optional<sgl::GameCursorDraw> deferred_cursor;
+void* cursor_layer = nullptr;
+// Output pixels around the cursor's position that are copied; the game's cursors are 40x40 pixels.
+constexpr LONG cursor_margin = 128;
+
+// The frame the next swap presents; with_windows looks up the game windows of a scaled layout.
+sgl::PresentFrame present_frame(bool with_windows) {
     const auto render_size = surface_renderer.screen_size();
     // Classic menus keep their own logical screen; only game views at the render size have the sidebar.
     const bool game_view = static_cast<unsigned>(view_state.logical_width) == render_size.width &&
@@ -1417,9 +1429,124 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     frame.view = !game_view ? sgl::PresentView::Menu :
         full_screen_view ? sgl::PresentView::Fill : sgl::PresentView::ScaledSidebar;
     frame.logical = {static_cast<unsigned>(view_state.logical_width), static_cast<unsigned>(view_state.logical_height)};
-    if (frame.view == sgl::PresentView::ScaledSidebar && surface_renderer.ui_scale() > 1)
+    if (with_windows && frame.view == sgl::PresentView::ScaledSidebar && surface_renderer.ui_scale() > 1)
         frame.window_count = sgl::visible_game_windows(frame.windows);
-    if (FAILED(surface_renderer.present(screen->display, output.image, frame))) sgl::unimplemented("sgl_SwapBuffer D3D11");
+    return frame;
+}
+
+// With an enlarged interface, every view that is not drawn 1:1 (the scaled regions of a game view, a fitted menu, a
+// stretched full-screen image) gets the cursor drawn on the composed output, so it keeps its size and shape. Only
+// when the output shows the canvas 1:1.
+bool cursor_over_output(const sgl::PresentFrame& frame, sgl::PresentLayout& layout) {
+    if (!screen || surface_renderer.ui_scale() < 2) return false;
+    if (!sgl::PresentLayout::create(frame, surface_renderer.screen_size(), surface_renderer.ui_scale(), layout) ||
+        layout.identity()) return false;
+    const auto output = surface_renderer.output_size();
+    return output.width == layout.canvas.width && output.height == layout.canvas.height;
+}
+
+bool ensure_cursor_layer(sgl::DisplaySize size) {
+    if (cursor_layer) {
+        const auto found = textures.find(cursor_layer);
+        if (found != textures.end() && found->second->image.width == size.width &&
+            found->second->image.height == size.height) return true;
+        if (found != textures.end()) {
+            surface_renderer.forget(cursor_layer);
+            textures.erase(found);
+            ++textures_generation;
+        }
+        cursor_layer = nullptr;
+    }
+    if (!size.width || !size.height || size.width > 0xffff || size.height > 0xffff) return false;
+    auto texture = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
+    if (!texture) return false;
+    void* handle = texture->header.data();
+    try { textures.emplace(handle, std::move(texture)); }
+    catch (const std::bad_alloc&) { return false; }
+    cursor_layer = handle;
+    return true;
+}
+
+// Runs the game's cursor draw on target, unclipped. The draw selects the offscreen surface itself (FUN_004ad680 sets
+// the render destination to -1), so that handle selects target meanwhile. The textures lock must not be held: the
+// draw calls the exports.
+void draw_cursor_on(const sgl::GameCursorDraw& cursor, void* target, std::int32_t x, std::int32_t y) {
+    {
+        std::lock_guard<TexturesMutex> lock(textures_mutex);
+        offscreen_redirect = target;
+    }
+    void* previous = sgl_SetRenderDest(target);
+    const int mode = sgl_Set2dClippingMode(0);
+    sgl::draw_game_cursor(cursor, x, y);
+    sgl_Set2dClippingMode(mode);
+    {
+        std::lock_guard<TexturesMutex> lock(textures_mutex);
+        offscreen_redirect = nullptr;
+    }
+    sgl_SetRenderDest(previous);
+}
+
+// Composes the frame, draws the cursor at the output position of the game's mouse position, and presents.
+bool present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::PresentFrame& frame,
+    const sgl::PresentLayout& layout, const sgl::GameCursorDraw& cursor) {
+    if (FAILED(surface_renderer.compose(screen->display, textures.at(screen->display)->image, frame))) return false;
+    // The mouse position is in logical screen coordinates; menus map their logical screen into the render surface.
+    sgl::ScreenTransform logical_to_render;
+    if (!make_screen_transform(screen->display, textures.at(screen->display)->image, logical_to_render)) return false;
+    const auto mouse = logical_to_render.map(sgl::Rect{static_cast<float>(cursor.mouse_x),
+        static_cast<float>(cursor.mouse_y), static_cast<float>(cursor.mouse_x), static_cast<float>(cursor.mouse_y)});
+    float canvas_x = 0, canvas_y = 0;
+    if (layout.to_canvas(mouse.left, mouse.top, canvas_x, canvas_y) &&
+        ensure_cursor_layer(layout.canvas)) {
+        const LONG x = static_cast<LONG>(std::floor(canvas_x));
+        const LONG y = static_cast<LONG>(std::floor(canvas_y));
+        const RECT region{std::max(0L, x - cursor_margin), std::max(0L, y - cursor_margin),
+            std::min(static_cast<LONG>(layout.canvas.width), x + cursor_margin),
+            std::min(static_cast<LONG>(layout.canvas.height), y + cursor_margin)};
+        void* layer = cursor_layer;
+        if (nonempty(region) && SUCCEEDED(surface_renderer.copy_output_to(layer, textures.at(layer)->image, region))) {
+            lock.unlock();
+            draw_cursor_on(cursor, layer, cursor.arguments[1] + x - cursor.mouse_x, cursor.arguments[2] + y - cursor.mouse_y);
+            lock.lock();
+            const auto found = textures.find(layer);
+            if (found == textures.end() ||
+                FAILED(surface_renderer.copy_to_output(layer, found->second->image, region))) return false;
+        }
+    }
+    return SUCCEEDED(surface_renderer.present_composed());
+}
+}
+
+bool sgl::defer_game_cursor(const GameCursorDraw& draw) noexcept {
+    std::lock_guard<TexturesMutex> lock(textures_mutex);
+    sgl::PresentLayout layout;
+    if (!cursor_over_output(present_frame(false), layout)) return false;
+    deferred_cursor = draw;
+    return true;
+}
+
+extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
+    std::unique_lock<TexturesMutex> lock(textures_mutex);
+    if (!screen || flags != 2) sgl::unimplemented("sgl_SwapBuffer state");
+    fast_forward_overlay = false;
+    sgl::refresh_accelerated_map_layout();
+    const auto render_size = surface_renderer.screen_size();
+    const sgl::PresentFrame frame = present_frame(true);
+    const auto cursor = std::exchange(deferred_cursor, std::nullopt);
+    sgl::PresentLayout layout;
+    if (cursor && cursor_over_output(frame, layout)) {
+        if (!present_with_cursor(lock, frame, layout, *cursor)) sgl::unimplemented("sgl_SwapBuffer D3D11");
+    } else {
+        // The layout changed after the cursor draw was taken over: the cursor goes where the game would have put it.
+        if (cursor) {
+            void* display = screen->display;
+            lock.unlock();
+            draw_cursor_on(*cursor, display, cursor->arguments[1], cursor->arguments[2]);
+            lock.lock();
+        }
+        if (FAILED(surface_renderer.present(screen->display, textures.at(screen->display)->image, frame)))
+            sgl::unimplemented("sgl_SwapBuffer D3D11");
+    }
     sgl::set_mouse_input_layout(frame, surface_renderer.ui_scale());
     sgl::update_mouse_input_transform(static_cast<unsigned>(view_state.logical_width),
         static_cast<unsigned>(view_state.logical_height), render_size.width, render_size.height);

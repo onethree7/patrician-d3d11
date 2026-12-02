@@ -48,6 +48,13 @@ public:
     DisplayMode display_mode() const noexcept;
     std::optional<unsigned> max_fps() const noexcept;
     HRESULT present(void* id, const DecodedImage& image, const PresentFrame& frame = {}) noexcept;
+    // present() in two steps, for drawing over the composed output: compose() draws the frame into the back buffer,
+    // present_composed() shows it.
+    HRESULT compose(void* id, const DecodedImage& image, const PresentFrame& frame = {}) noexcept;
+    HRESULT present_composed() noexcept;
+    // Copies a region between the composed back buffer and the same pixels of a BGRA surface of the output's size.
+    HRESULT copy_output_to(void* id, const DecodedImage& image, RECT region) noexcept;
+    HRESULT copy_to_output(void* id, const DecodedImage& image, RECT region) noexcept;
     unsigned ui_scale() const noexcept { return presentation_.ui_scale(); }
     void forget_game_frame() noexcept { presentation_.forget_game_frame(); }
 
