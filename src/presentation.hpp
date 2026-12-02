@@ -5,6 +5,7 @@
 #include "fps_overlay.hpp"
 #include "nis_scaler.hpp"
 #include "present_layout.hpp"
+#include <array>
 #include <dxgi.h>
 
 namespace sgl {
@@ -55,6 +56,16 @@ private:
     Microsoft::WRL::ComPtr<ID3D11RenderTargetView> target_;
     // The last presented ScaledSidebar frame, the background of menus opened over the game.
     Microsoft::WRL::ComPtr<ID3D11Texture2D> game_frame_;
+    // The source pixels of each enlarged region, in a texture of exactly their size: filtering at the region's edges
+    // then repeats its own edge pixels instead of reading the game surface beside it.
+    struct RegionCopy {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+        UINT width = 0, height = 0;
+    };
+    std::array<RegionCopy, std::tuple_size_v<decltype(PresentLayout::regions)>> region_copies_;
+    HRESULT copy_region(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, std::size_t index,
+        RECT pixels, ID3D11ShaderResourceView*& copy) noexcept;
     UINT render_width_ = 0;
     UINT render_height_ = 0;
     UINT output_width_ = 0;

@@ -315,6 +315,7 @@ void Presentation::close() noexcept {
     target_.Reset();
     back_buffer_.Reset();
     game_frame_.Reset();
+    region_copies_ = {};
     nis_scaler_.reset();
     swap_chain_.Reset();
     if (context) context->Flush();
@@ -504,6 +505,45 @@ HRESULT Presentation::sync_windowed_buffers() noexcept {
 
 void Presentation::forget_game_frame() noexcept { game_frame_.Reset(); }
 
+HRESULT Presentation::copy_region(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, std::size_t index,
+    RECT pixels, ID3D11ShaderResourceView*& copy) noexcept {
+    if (index >= region_copies_.size() || pixels.left < 0 || pixels.top < 0 || pixels.left >= pixels.right ||
+        pixels.top >= pixels.bottom) return E_INVALIDARG;
+    ComPtr<ID3D11Resource> resource;
+    source->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) return E_INVALIDARG;
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    if (static_cast<UINT>(pixels.right) > desc.Width || static_cast<UINT>(pixels.bottom) > desc.Height) return E_INVALIDARG;
+    auto& region = region_copies_[index];
+    const UINT width = static_cast<UINT>(pixels.right - pixels.left);
+    const UINT height = static_cast<UINT>(pixels.bottom - pixels.top);
+    if (!region.texture || region.width != width || region.height != height) {
+        region = {};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = 0;
+        desc.MiscFlags = 0;
+        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &region.texture);
+        if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(region.texture.Get(), nullptr, &region.view);
+        if (FAILED(hr)) {
+            region = {};
+            return hr;
+        }
+        region.width = width;
+        region.height = height;
+    }
+    const D3D11_BOX box{static_cast<UINT>(pixels.left), static_cast<UINT>(pixels.top), 0,
+        static_cast<UINT>(pixels.right), static_cast<UINT>(pixels.bottom), 1};
+    context->CopySubresourceRegion(region.texture.Get(), 0, 0, 0, 0, texture.Get(), 0, &box);
+    copy = region.view.Get();
+    return S_OK;
+}
+
 // Draws a layout with more than one region or a scale other than the output fit. Each region is copied into its own
 // output pixels (map_clip), later regions over earlier ones. Enlarged regions are filtered with NIS when the canvas is
 // shown at native size; otherwise, and for 1:1 regions, PresentSharp samples the nearest texel.
@@ -527,13 +567,28 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         ID3D11ShaderResourceView* region_source = source;
         Rect region_rect = region.source;
         Sampling sampling = Sampling::PresentSharp;
+        // An enlarged region is filtered from a copy of its own pixels, so the game surface beside it (moving
+        // figures next to a window) does not show along its edges.
+        UINT source_width = render_width_, source_height = render_height_;
+        RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
+            static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
+        if (region.scaled()) {
+            ID3D11ShaderResourceView* copy = nullptr;
+            const HRESULT copied = copy_region(context, source, index, source_pixels, copy);
+            if (copied == E_OUTOFMEMORY) return copied;
+            if (SUCCEEDED(copied)) {
+                region_source = copy;
+                source_width = static_cast<UINT>(source_pixels.right - source_pixels.left);
+                source_height = static_cast<UINT>(source_pixels.bottom - source_pixels.top);
+                source_pixels = {0, 0, static_cast<LONG>(source_width), static_cast<LONG>(source_height)};
+                region_rect = {0, 0, static_cast<float>(source_width), static_cast<float>(source_height)};
+            }
+        }
         if (region.scaled() && native && upscaler_ == Upscaler::Nis) {
-            const RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
-                static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
             ID3D11ShaderResourceView* empty = nullptr;
             context->PSSetShaderResources(0, 1, &empty);
             ID3D11ShaderResourceView* scaled = nullptr;
-            const HRESULT hr = nis_scaler_.upscale_region(context, source, render_width_, render_height_,
+            const HRESULT hr = nis_scaler_.upscale_region(context, region_source, source_width, source_height,
                 source_pixels, layout.canvas.width, layout.canvas.height, canvas_rect, &scaled);
             if (SUCCEEDED(hr)) {
                 region_source = scaled;

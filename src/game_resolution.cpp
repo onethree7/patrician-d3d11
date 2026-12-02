@@ -519,6 +519,25 @@ constexpr std::array<std::uint8_t, 6> accelerated_map_width_branch_original = {
     0x0f,0x85,0xff,0x01,0,0};
 constexpr std::array<std::uint8_t, 6> accelerated_map_width_branch_replacement = {
     0x0f,0x82,0xff,0x01,0,0};
+// The building views share one animation (*0x6cc7f4: frame array +4, frame count +0x20, current frame +0x1f, slot +0x38),
+// which FUN_0046b710 loads for a slot. Closing a tavern released its frames and marked the slot unset (0x5cd4f2-
+// 0x5cd503), while the church view (update at 0x5c962a, paint at 0x5c9973 and FUN_0046b6a0) reads the frame array
+// without a check and only restarts its animation when the slot is its intro slot: a church shown afterwards wrote
+// through a null array (FUN_0046b110). The tavern now keeps the frames, which the next building animation frees when
+// it loads its own; the church restarts its animation whenever the slot is not its idle slot (EBP; ESI: intro slot), so
+// it never appends its frames to another building's.
+struct CodeReplacement {
+    std::uint32_t rva;
+    std::array<std::uint8_t, 6> original;
+    std::array<std::uint8_t, 6> replacement;
+    std::size_t length;
+};
+constexpr std::array<CodeReplacement, 2> code_replacements = {{
+    // mov ecx, [0x6cc7f4] (release call and slot reset follow) -> jmp 0x5cd507
+    {0x1cd4f2, {0x8b,0x0d,0xf4,0xc7,0x6c,0x00}, {0xeb,0x13,0xf4,0xc7,0x6c,0x00}, 6},
+    // cmp eax, esi / jnz -> cmp eax, ebp / jz
+    {0x1c962f, {0x3b,0xc6,0x75,0x09}, {0x3b,0xc5,0x74,0x09}, 4},
+}};
 const std::uint8_t options_begin_bytes[] = {0x89,0x8d,0xb8,0x01,0,0};
 const std::uint8_t resolution_label_bytes[] = {0x8b,0x14,0x8d,0x38,0xae,0x69,0};
 const std::uint8_t color_depth_load_bytes[] = {0x89,0x86,0x64,0x01,0x00,0x00};
@@ -574,8 +593,8 @@ const Patch patches[] = {
     {0x601b9, apply_button_call_bytes, sizeof(apply_button_call_bytes), reinterpret_cast<void (*)()>(apply_options_resolution), nullptr, true}
 };
 constexpr std::size_t patch_start = 0x1000;
-// Covers every patched instruction above; the cursor draw at 0xb8e11 is the highest.
-constexpr std::size_t patch_end = 0xb8e17;
+// Covers every patched instruction; the tavern's animation release at 0x1cd4f2 is the highest.
+constexpr std::size_t patch_end = 0x1cd4f8;
 constexpr std::size_t patch_span = patch_end - patch_start;
 
 bool sha256_matches(const unsigned char* data, std::size_t size, const std::array<std::uint8_t, 32>& expected) {
@@ -860,6 +879,12 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
         error = "Fast-forward map: executable code does not match the verified GOG profile";
         return false;
     }
+    for (const auto& replacement : code_replacements) {
+        if (std::memcmp(base + replacement.rva, replacement.original.data(), replacement.length) != 0) {
+            error = "Building animation: executable code does not match the verified profile";
+            return false;
+        }
+    }
     std::string accelerated_map_error;
     const bool accelerated_map_available = install_aim_map_hook(executable, accelerated_map_error);
     if (!accelerated_map_available) {
@@ -902,6 +927,8 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
         std::memcpy(base + accelerated_map_width_branch_rva,
             accelerated_map_width_branch_replacement.data(), accelerated_map_width_branch_replacement.size());
     }
+    for (const auto& replacement : code_replacements)
+        std::memcpy(base + replacement.rva, replacement.replacement.data(), replacement.length);
     DWORD discarded = 0;
     if (!FlushInstructionCache(GetCurrentProcess(), base + patch_start, patch_span) ||
         !VirtualProtect(base + patch_start, patch_span, code_protection, &discarded))
@@ -949,6 +976,8 @@ void sgl::remove_game_resolution() noexcept {
     for (const auto& patch : patches) std::memcpy(game + patch.rva, patch.original, 5);
     std::memcpy(game + accelerated_map_width_branch_rva,
         accelerated_map_width_branch_original.data(), accelerated_map_width_branch_original.size());
+    for (const auto& replacement : code_replacements)
+        std::memcpy(game + replacement.rva, replacement.original.data(), replacement.length);
     if (!FlushInstructionCache(GetCurrentProcess(), game + patch_start, patch_span) ||
         !VirtualProtect(game + patch_start, patch_span, protection, &discarded))
         sgl::unimplemented("game resolution: cannot finalize restored instructions");
