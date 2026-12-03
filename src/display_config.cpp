@@ -6,6 +6,7 @@
 #include <iterator>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -35,12 +36,12 @@ bool sgl::is_supported_display_size(DisplaySize size) noexcept {
 }
 
 namespace {
-unsigned configured_ui_scale = 1;
+unsigned configured_ui_scale = sgl::ui_scale_unit;
 }
 
 unsigned sgl::active_ui_scale() noexcept { return configured_ui_scale; }
 
-void sgl::set_active_ui_scale(unsigned ui_scale) noexcept { configured_ui_scale = ui_scale ? ui_scale : 1; }
+void sgl::set_active_ui_scale(unsigned ui_scale) noexcept { configured_ui_scale = ui_scale ? ui_scale : ui_scale_unit; }
 
 bool sgl::display_config(HWND window, const std::filesystem::path& path, DisplayConfig& config, std::string& error) {
     error.clear();
@@ -123,11 +124,17 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
             } else if (equal_ascii(key, "ui_scale")) {
                 if (has_ui_scale) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
                 has_ui_scale = true;
-                if (value != "1" && value != "2") {
-                    error = "high_res.ini line " + std::to_string(line_number) + ": ui_scale must be 1 or 2";
+                static constexpr std::pair<std::string_view, unsigned> scales[] = {{"1", ui_scale_unit},
+                    {"1.0", ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", ui_scale_max},
+                    {"2.0", ui_scale_max}};
+                const auto scale = std::find_if(std::begin(scales), std::end(scales),
+                    [&](const auto& entry) { return entry.first == value; });
+                if (scale == std::end(scales)) {
+                    error = "high_res.ini line " + std::to_string(line_number) +
+                        ": ui_scale must be 1, 1.25, 1.5, 1.75 or 2";
                     return false;
                 }
-                selected.ui_scale = static_cast<unsigned>(value[0] - '0');
+                selected.ui_scale = scale->second;
                 continue;
             } else if (equal_ascii(key, "show_fps")) {
                 if (has_show_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }

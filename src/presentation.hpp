@@ -100,7 +100,7 @@ private:
     bool vsync_ = true;
     bool allow_tearing_ = false;
     unsigned show_fps_ = 0;
-    unsigned ui_scale_ = 1;
+    unsigned ui_scale_ = ui_scale_unit;
     Upscaler upscaler_ = Upscaler::PresentSharp;
     NisScaler nis_scaler_;
     FpsOverlay fps_overlay_;

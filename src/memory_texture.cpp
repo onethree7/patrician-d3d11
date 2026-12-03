@@ -338,15 +338,57 @@ bool is_fast_forward_map(const char* name) noexcept {
     return name && _stricmp(name, fast_forward_map_name.data()) == 0;
 }
 
+// The 2560x1440 map resampled to a smaller true-color size (bilinear), for game sizes without their own asset.
+bool resample_fast_forward_map(sgl::DecodedImage& image, sgl::DisplaySize size) {
+    if (image.format != sgl::ImageFormat::Bgr24 || !size.width || !size.height || size.width > image.width ||
+        size.height > image.height) return false;
+    const std::uint32_t pitch = (size.width * 3u + 3u) & ~3u;
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * size.height);
+    const double sx = static_cast<double>(image.width) / size.width;
+    const double sy = static_cast<double>(image.height) / size.height;
+    for (std::uint32_t y = 0; y < size.height; ++y) {
+        const double fy = (std::max)(0.0, (y + 0.5) * sy - 0.5);
+        const auto y0 = (std::min)(static_cast<std::uint32_t>(fy), image.height - 1);
+        const auto y1 = (std::min)(y0 + 1, image.height - 1);
+        const double wy = fy - y0;
+        const auto* row0 = image.pixels.data() + static_cast<std::size_t>(y0) * image.pitch;
+        const auto* row1 = image.pixels.data() + static_cast<std::size_t>(y1) * image.pitch;
+        auto* out = pixels.data() + static_cast<std::size_t>(y) * pitch;
+        for (std::uint32_t x = 0; x < size.width; ++x) {
+            const double fx = (std::max)(0.0, (x + 0.5) * sx - 0.5);
+            const auto x0 = (std::min)(static_cast<std::uint32_t>(fx), image.width - 1);
+            const auto x1 = (std::min)(x0 + 1, image.width - 1);
+            const double wx = fx - x0;
+            for (int c = 0; c < 3; ++c) {
+                const double top = row0[x0 * 3 + c] * (1 - wx) + row0[x1 * 3 + c] * wx;
+                const double bottom = row1[x0 * 3 + c] * (1 - wx) + row1[x1 * 3 + c] * wx;
+                out[x * 3 + c] = static_cast<std::uint8_t>(top * (1 - wy) + bottom * wy + 0.5);
+            }
+        }
+    }
+    image.pixels = std::move(pixels);
+    image.pitch = pitch;
+    image.width = size.width;
+    image.height = size.height;
+    return true;
+}
+
 bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
     sgl::DisplaySize size, bool pixels, sgl::DecodedImage& image) noexcept {
     if (!is_fast_forward_map(name) || size.width <= 1280) return false;
     try {
         const auto directory = game_directory();
         if (directory.empty()) return false;
-        // One asset per game width: the supported display widths, plus 2276 for 2560x1440 with ui_scale=2.
-        const auto asset_path = directory / L"renderer-assets" / L"fast-forward-map" /
-            (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
+        // One asset per supported display width; the narrower game sizes of a ui scale are resampled from the
+        // 2560x1440 asset.
+        const auto assets = directory / L"renderer-assets" / L"fast-forward-map";
+        auto asset_path = assets / (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
+        sgl::DisplaySize source = size;
+        std::error_code exists_error;
+        if (!std::filesystem::exists(asset_path, exists_error) && size.width < 2560 && size.height <= 1440) {
+            asset_path = assets / L"Vollansichtskarte2560.bmp";
+            source = {2560, 1440};
+        }
         std::error_code error;
         const auto asset_size = std::filesystem::file_size(asset_path, error);
         constexpr std::uintmax_t maximum_asset_size = 32u * 1024u * 1024u;
@@ -360,8 +402,8 @@ bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
         const auto result = pixels ? decoder.decode(name, encoded, image) : decoder.inspect(name, encoded, image);
         // The QHD assets are true color, the others 8-bit.
         const auto true_color_format = pixels ? sgl::ImageFormat::Bgr24 : sgl::ImageFormat::Bgra32;
-        const auto source_width = size.width;
-        const auto source_height = size.height;
+        const auto source_width = source.width;
+        const auto source_height = source.height;
         if (FAILED(result) || image.width != source_width || image.height != source_height ||
             (image.format != true_color_format && image.format != sgl::ImageFormat::Indexed8) ||
             (!image.palette.empty() && image.palette.size() != 1024)) return false;
@@ -369,6 +411,8 @@ bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
         const auto pixel_size = sgl::bytes_per_pixel(image.format);
         if (pixels && (image.pitch < static_cast<std::uint64_t>(source_width) * pixel_size ||
             static_cast<std::uint64_t>(image.pitch) * source_height > image.pixels.size())) return false;
+        if (pixels && (source.width != size.width || source.height != size.height) &&
+            !resample_fast_forward_map(image, size)) return false;
         if (!pixels) {
             image.pitch = (size.width * pixel_size + 3u) & ~3u;
         }
@@ -1516,7 +1560,8 @@ static void refresh_coverage_windows() {
     const auto render = surface_renderer.screen_size();
     const bool game_view = static_cast<unsigned>(view_state.logical_width) == render.width &&
         static_cast<unsigned>(view_state.logical_height) == render.height;
-    if (surface_renderer.ui_scale() > 1 && game_view && !full_screen_view) count = sgl::visible_game_windows(windows);
+    if (surface_renderer.ui_scale() > sgl::ui_scale_unit && game_view && !full_screen_view)
+        count = sgl::visible_game_windows(windows);
     Texture* coverage = coverage_texture();
     if (count && (!coverage || !shape_texture() || coverage->image.width != render.width ||
             coverage->image.height != render.height)) {
@@ -1622,7 +1667,8 @@ sgl::PresentFrame present_frame(bool with_windows) {
     frame.view = !game_view ? sgl::PresentView::Menu :
         full_screen_view ? sgl::PresentView::Fill : sgl::PresentView::ScaledSidebar;
     frame.logical = {static_cast<unsigned>(view_state.logical_width), static_cast<unsigned>(view_state.logical_height)};
-    if (with_windows && frame.view == sgl::PresentView::ScaledSidebar && surface_renderer.ui_scale() > 1)
+    if (with_windows && frame.view == sgl::PresentView::ScaledSidebar &&
+        surface_renderer.ui_scale() > sgl::ui_scale_unit)
         frame.window_count = sgl::visible_game_windows(frame.windows);
     return frame;
 }
@@ -1631,7 +1677,7 @@ sgl::PresentFrame present_frame(bool with_windows) {
 // stretched full-screen image) gets the cursor drawn on the composed output, so it keeps its size and shape. Only
 // when the output shows the canvas 1:1.
 bool cursor_over_output(const sgl::PresentFrame& frame, sgl::PresentLayout& layout) {
-    if (!screen || surface_renderer.ui_scale() < 2) return false;
+    if (!screen || surface_renderer.ui_scale() <= sgl::ui_scale_unit) return false;
     if (!sgl::PresentLayout::create(frame, surface_renderer.screen_size(), surface_renderer.ui_scale(), layout) ||
         layout.identity()) return false;
     const auto output = surface_renderer.output_size();
@@ -2822,8 +2868,8 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
     if (full_map) fast_forward_overlay = true;
     else if (fast_forward_overlay && _stricmp(src.name.c_str(), "images/Banner_klein.tga") == 0) fast_forward_overlay = false;
     if (is_screen_texture(render_destination)) {
-        if (!is_screen_texture(render_source) && sx == 0 && sy == 0 && dx == 0 && dy == 0 && width == dw &&
-            height == dh && width == view_state.logical_width && height == view_state.logical_height)
+        if (full_map || (!is_screen_texture(render_source) && sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
+            width == dw && height == dh && width == view_state.logical_width && height == view_state.logical_height))
             full_screen_view = true;
         else if (full_screen_view && is_game_chrome(src.name))
             full_screen_view = false;
@@ -3136,7 +3182,14 @@ static void blit_bitmap(int sx, int sy, int dx, int dy, int width, int height, s
     sgl::Rect target_rect{static_cast<float>(dx + left), static_cast<float>(dy + top),
         static_cast<float>(dx + right), static_cast<float>(dy + bottom)};
     sgl::ScreenTransform transform;
-    if (make_screen_transform(render_source, src.image, transform)) source_rect = transform.map(source_rect);
+    if (make_screen_transform(render_source, src.image, transform)) {
+        // A fractional scale (a logical screen fitted to an odd render size) can overshoot the edge by a rounding step.
+        source_rect = transform.map(source_rect);
+        source_rect.left = std::clamp(source_rect.left, 0.0f, static_cast<float>(src.image.width));
+        source_rect.top = std::clamp(source_rect.top, 0.0f, static_cast<float>(src.image.height));
+        source_rect.right = std::clamp(source_rect.right, 0.0f, static_cast<float>(src.image.width));
+        source_rect.bottom = std::clamp(source_rect.bottom, 0.0f, static_cast<float>(src.image.height));
+    }
     if (make_screen_transform(render_destination, dst.image, transform)) target_rect = transform.map(target_rect);
     const RECT bounds{0, 0, static_cast<LONG>(dst.image.width), static_cast<LONG>(dst.image.height)};
     const char* failure_stage = nullptr;
