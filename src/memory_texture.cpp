@@ -1674,14 +1674,12 @@ sgl::PresentFrame present_frame(bool with_windows) {
 }
 
 // With an enlarged interface, every view that is not drawn 1:1 (the scaled regions of a game view, a fitted menu, a
-// stretched full-screen image) gets the cursor drawn on the composed output, so it keeps its size and shape. Only
-// when the output shows the canvas 1:1.
+// stretched full-screen image) gets the cursor drawn on the composed output in output pixels, so it keeps one size
+// and shape over every region, also when the canvas is enlarged to a larger display.
 bool cursor_over_output(const sgl::PresentFrame& frame, sgl::PresentLayout& layout) {
     if (!screen || surface_renderer.ui_scale() <= sgl::ui_scale_unit) return false;
-    if (!sgl::PresentLayout::create(frame, surface_renderer.screen_size(), surface_renderer.ui_scale(), layout) ||
-        layout.identity()) return false;
-    const auto output = surface_renderer.output_size();
-    return output.width == layout.canvas.width && output.height == layout.canvas.height;
+    return sgl::PresentLayout::create(frame, surface_renderer.screen_size(), surface_renderer.ui_scale(), layout) &&
+        !layout.identity();
 }
 
 bool ensure_cursor_layer(sgl::DisplaySize size) {
@@ -1736,13 +1734,17 @@ bool present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::Prese
     const auto mouse = logical_to_render.map(sgl::Rect{static_cast<float>(cursor.mouse_x),
         static_cast<float>(cursor.mouse_y), static_cast<float>(cursor.mouse_x), static_cast<float>(cursor.mouse_y)});
     float canvas_x = 0, canvas_y = 0;
+    const auto output = surface_renderer.output_size();
+    sgl::ScreenTransform canvas_to_output;
     if (layout.to_canvas(mouse.left, mouse.top, canvas_x, canvas_y) &&
-        ensure_cursor_layer(layout.canvas)) {
-        const LONG x = static_cast<LONG>(std::floor(canvas_x));
-        const LONG y = static_cast<LONG>(std::floor(canvas_y));
+        sgl::ScreenTransform::create(layout.canvas.width, layout.canvas.height, output.width, output.height,
+            canvas_to_output) && ensure_cursor_layer(output)) {
+        const auto point = canvas_to_output.map(sgl::Rect{canvas_x, canvas_y, canvas_x, canvas_y});
+        const LONG x = static_cast<LONG>(std::floor(point.left));
+        const LONG y = static_cast<LONG>(std::floor(point.top));
         const RECT region{std::max(0L, x - cursor_margin), std::max(0L, y - cursor_margin),
-            std::min(static_cast<LONG>(layout.canvas.width), x + cursor_margin),
-            std::min(static_cast<LONG>(layout.canvas.height), y + cursor_margin)};
+            std::min(static_cast<LONG>(output.width), x + cursor_margin),
+            std::min(static_cast<LONG>(output.height), y + cursor_margin)};
         void* layer = cursor_layer;
         if (nonempty(region) && SUCCEEDED(surface_renderer.copy_output_to(layer, textures.at(layer)->image, region))) {
             lock.unlock();
