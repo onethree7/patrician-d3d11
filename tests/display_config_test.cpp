@@ -84,27 +84,42 @@ int main() {
         sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 34;
     if (!write("# comment\n[display]\nwidth=1920\nheight=1080\n #nis_sharpness=100\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != 5) return 35;
-    if (config.ui_scale != 1) return 50;
-    for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 2>{{
-        {"[display]\nwidth=2560\nheight=1440\nui_scale=1\n", 1u},
-        {"[display]\nwidth=2560\nheight=1440\nui_scale=2\n", 2u}}}) {
+    if (config.ui_scale != 4) return 50;
+    for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 5>{{
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=1\n", 4u},
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=1.25\n", 5u},
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=1.5\n", 6u},
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=1.75\n", 7u},
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=2\n", 8u}}}) {
         if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) || config.ui_scale != expected)
             return 51;
     }
     for (const char* invalid : {"[display]\nwidth=2560\nheight=1440\nui_scale=0\n",
         "[display]\nwidth=2560\nheight=1440\nui_scale=3\n", "[display]\nwidth=2560\nheight=1440\nui_scale=\n",
+        "[display]\nwidth=2560\nheight=1440\nui_scale=1.3\n", "[display]\nwidth=2560\nheight=1440\nui_scale=2.5\n",
         "[display]\nwidth=2560\nheight=1440\nui_scale=2\nui_scale=2\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 52;
     }
     // Only a display tall enough for the doubled sidebar controls makes the game surface smaller.
-    static_assert(sgl::game_size_for_display({2560, 1440}, 2).width == 2276 &&
-        sgl::game_size_for_display({2560, 1440}, 2).height == 1398);
-    static_assert(sgl::game_size_for_display({1920, 1080}, 2).width == 1920 &&
-        sgl::game_size_for_display({1280, 1024}, 2).width == 1280 &&
-        sgl::game_size_for_display({2560, 1440}, 1).width == 2560);
-    static_assert(sgl::display_size_for_game({2276, 1398}, 2).width == 2560 &&
-        sgl::is_supported_game_size({1920, 1080}, 2) && !sgl::is_supported_game_size({2276, 1398}, 1) &&
-        !sgl::is_supported_game_size({2560, 1440}, 2));
+    static_assert(sgl::game_size_for_display({2560, 1440}, 8).width == 2276 &&
+        sgl::game_size_for_display({2560, 1440}, 8).height == 1398);
+    static_assert(sgl::game_size_for_display({1920, 1080}, 8).width == 1920 &&
+        sgl::game_size_for_display({1280, 1024}, 8).width == 1280 &&
+        sgl::game_size_for_display({2560, 1440}, 4).width == 2560);
+    static_assert(sgl::display_size_for_game({2276, 1398}, 8).width == 2560 &&
+        sgl::is_supported_game_size({1920, 1080}, 8) && !sgl::is_supported_game_size({2276, 1398}, 4) &&
+        !sgl::is_supported_game_size({2560, 1440}, 8));
+    // Quarter steps: 1.5x at 2560x1440 grows the sidebar by 142 and the top bar by 21 pixels, 1.25x the top bar by
+    // 10.5, rounded to 11. 1.5x fits 1920x1080 and 1600x900, 1.75x fits 1920x1080 but not 1600x900; 1280x1024 keeps the
+    // original layout and is never scaled.
+    static_assert(sgl::game_size_for_display({2560, 1440}, 6).width == 2418 &&
+        sgl::game_size_for_display({2560, 1440}, 6).height == 1419 &&
+        sgl::game_size_for_display({2560, 1440}, 5).height == 1429 &&
+        sgl::game_size_for_display({1920, 1080}, 6).width == 1778 &&
+        sgl::game_size_for_display({1280, 1024}, 6).width == 1280 &&
+        sgl::game_size_for_display({1600, 900}, 6).width == 1458 &&
+        sgl::game_size_for_display({1920, 1080}, 7).width == 1707 &&
+        sgl::game_size_for_display({1600, 900}, 7).width == 1600);
     if (!write("[display]\nwidth=1920\nheight=1080\nshow_fps=1\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.show_fps != 1) return 25;
     if (!write("[display]\nwidth=1920\nheight=1080\nshow_fps=2\n") ||

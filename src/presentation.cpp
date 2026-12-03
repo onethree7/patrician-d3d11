@@ -335,7 +335,7 @@ void Presentation::close() noexcept {
     allow_tearing_ = false;
     upscaler_ = Upscaler::PresentSharp;
     show_fps_ = 0;
-    ui_scale_ = 1;
+    ui_scale_ = ui_scale_unit;
     fps_overlay_.reset();
 }
 
@@ -632,8 +632,9 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
 }
 
 // Draws a layout with more than one region or a scale other than the output fit. Each region is copied into its own
-// output pixels (map_clip), later regions over earlier ones. Enlarged regions are filtered with NIS when the canvas is
-// shown at native size; otherwise, and for 1:1 regions, PresentSharp samples the nearest texel.
+// output pixels (map_clip), later regions over earlier ones, and filtered once from the game's pixels to those output
+// pixels: with NIS where that enlarges it by up to 2x, otherwise with PresentSharp. So the interface and the view go
+// through the same filter whether the canvas is shown at native size or enlarged to a larger display.
 HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& compositor,
     ID3D11ShaderResourceView* source, const PresentLayout& layout, const ScreenTransform& transform,
     PresentView view, const WindowCoverage& coverage) noexcept {
@@ -669,7 +670,10 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         UINT source_width = render_width_, source_height = render_height_;
         RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
             static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
-        if (region.scaled()) {
+        Rect output_rect = transform.map(region.destination);
+        const bool enlarged = clip.right - clip.left != source_pixels.right - source_pixels.left ||
+            clip.bottom - clip.top != source_pixels.bottom - source_pixels.top;
+        if (enlarged) {
             ID3D11ShaderResourceView* copy = nullptr;
             const HRESULT copied = copy_region(context, source, index, source_pixels, copy);
             if (copied == E_OUTOFMEMORY) return copied;
@@ -681,15 +685,17 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
                 region_rect = {0, 0, static_cast<float>(source_width), static_cast<float>(source_height)};
             }
         }
-        if (region.scaled() && native && upscaler_ == Upscaler::Nis) {
+        if (enlarged && upscaler_ == Upscaler::Nis) {
             ID3D11ShaderResourceView* empty = nullptr;
             context->PSSetShaderResources(0, 1, &empty);
             ID3D11ShaderResourceView* scaled = nullptr;
             const HRESULT hr = nis_scaler_.upscale_region(context, region_source, source_width, source_height,
-                source_pixels, layout.canvas.width, layout.canvas.height, canvas_rect, &scaled);
+                source_pixels, output_width_, output_height_, clip, &scaled);
             if (SUCCEEDED(hr)) {
                 region_source = scaled;
-                region_rect = region.destination;
+                output_rect = {static_cast<float>(clip.left), static_cast<float>(clip.top),
+                    static_cast<float>(clip.right), static_cast<float>(clip.bottom)};
+                region_rect = output_rect;
                 sampling = Sampling::Center;
             } else if (hr != E_INVALIDARG) {
                 const HRESULT removed = device_->GetDeviceRemovedReason();
@@ -700,7 +706,7 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             }
         }
         const HRESULT hr = compositor.copy(context, target_.Get(), region_source, output_width_, output_height_,
-            region_rect, transform.map(region.destination), clip, sampling);
+            region_rect, output_rect, clip, sampling);
         if (FAILED(hr)) return hr;
         if (covered[index]) {
             const HRESULT margins = draw_window_margins(context, compositor, source, coverage.view, region,

@@ -65,7 +65,7 @@ int wmain() {
     // ui_scale=2 at 2560x1440: a 2276x1398 game surface. The top bar's first 996 pixels and the sidebar's top 720
     // rows are doubled; the view is 1:1, 42 rows lower.
     sgl::update_mouse_input_transform(2276, 1398, 2276, 1398);
-    sgl::set_mouse_input_layout({sgl::PresentView::ScaledSidebar}, 2);
+    sgl::set_mouse_input_layout({sgl::PresentView::ScaledSidebar}, 8);
     const bool scaled_sidebar_mapped =
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 700), 100, 658) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(1991, 1439), 1991, 1397) &&
@@ -81,29 +81,39 @@ int wmain() {
     sgl::PresentFrame with_window{sgl::PresentView::ScaledSidebar};
     with_window.windows[0] = {500, 442, 900, 742};
     with_window.window_count = 1;
-    sgl::set_mouse_input_layout(with_window, 2);
+    sgl::set_mouse_input_layout(with_window, 8);
     const bool window_mapped = mapped(window, WM_LBUTTONDOWN, MAKELPARAM(300, 334), 500, 442) &&
         mapped(window, WM_LBUTTONUP, MAKELPARAM(1099, 933), 899, 741) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(299, 334), 299, 292);
     // A full-screen view without the sidebar is stretched across the canvas.
-    sgl::set_mouse_input_layout({sgl::PresentView::Fill}, 2);
+    sgl::set_mouse_input_layout({sgl::PresentView::Fill}, 8);
     const bool fill_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 720), 2275, 699) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(0, 0), 0, 0);
     // A classic menu is fitted to the display; outside it, presses are dropped and moves are clamped.
     sgl::update_mouse_input_transform(800, 600, 2276, 1398);
     sgl::PresentFrame menu{sgl::PresentView::Menu};
     menu.logical = {800, 600};
-    sgl::set_mouse_input_layout(menu, 2);
+    sgl::set_mouse_input_layout(menu, 8);
     MSG beside_menu{};
     const bool menu_mapped = mapped(window, WM_MOUSEMOVE, MAKELPARAM(320, 0), 0, 0) &&
         mapped(window, WM_LBUTTONDOWN, MAKELPARAM(2239, 1439), 799, 599) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 720), 0, 300) &&
         retrieve(window, WM_LBUTTONDOWN, MAKELPARAM(100, 720), beside_menu) && beside_menu.message == WM_NULL;
 
+    // ui_scale=1.5 at 2560x1440: a 2418x1419 game surface. The top bar's first 1422 pixels fill the view's 2134
+    // pixels and 63 rows; the sidebar's 284 columns fill 426, its top 960 rows the canvas height; the view is 21
+    // rows lower.
+    sgl::update_mouse_input_transform(2418, 1419, 2418, 1419);
+    sgl::set_mouse_input_layout({sgl::PresentView::ScaledSidebar}, 6);
+    const bool fractional_scale_mapped =
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(100, 700), 100, 679) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(1000, 50), 666, 33) &&
+        mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 1439), 2417, 959);
+
     sgl::remove_mouse_input_transform();
     DestroyWindow(window);
 
     return outside_down_blocked && outside_move_clamped && inside_down_mapped && outside_up_clamped &&
         mode_edges_mapped && outside_drag_release_clamped && scaled_sidebar_mapped && points_to_client &&
-        window_mapped && fill_mapped && menu_mapped ? 0 : 3;
+        window_mapped && fill_mapped && menu_mapped && fractional_scale_mapped ? 0 : 3;
 }

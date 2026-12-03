@@ -49,12 +49,12 @@ struct PresentLayout {
         PresentLayout& result) noexcept {
         if (!render.width || !render.height) return false;
         const DisplaySize display = display_size_for_game(render, ui_scale);
-        const unsigned scale = display.width ? effective_ui_scale(display, ui_scale) : 1;
+        const unsigned scale = display.width ? effective_ui_scale(display, ui_scale) : ui_scale_unit;
         const auto w = static_cast<float>(render.width);
         const auto h = static_cast<float>(render.height);
         PresentLayout layout;
         layout.render = render;
-        if (frame.view == PresentView::Uniform || scale == 1) {
+        if (frame.view == PresentView::Uniform || scale == ui_scale_unit) {
             layout.canvas = render;
             layout.regions[0] = {{0, 0, w, h}, {0, 0, w, h}};
             layout.count = 1;
@@ -74,12 +74,14 @@ struct PresentLayout {
             layout.canvas = display;
             const auto view_width = w - sidebar_width;
             const auto bar = static_cast<float>(top_bar_height);
-            const auto shift = bar * (scale - 1);
+            const auto shift = static_cast<float>(ui_scale_growth(top_bar_height, scale));
             const auto canvas_width = static_cast<float>(display.width);
             const auto canvas_height = static_cast<float>(display.height);
-            layout.regions[0] = {{0, 0, view_width / scale, bar}, {0, 0, view_width, bar * scale}};
+            const auto bar_content = static_cast<float>(divide_by_ui_scale(render.width - sidebar_width, scale));
+            layout.regions[0] = {{0, 0, bar_content, bar}, {0, 0, view_width, bar + shift}};
             layout.regions[1] = {{0, bar, view_width, h}, {0, bar + shift, view_width, h + shift}};
-            layout.regions[2] = {{view_width, 0, w, canvas_height / scale}, {view_width, 0, canvas_width, canvas_height}};
+            layout.regions[2] = {{view_width, 0, w, canvas_height / ui_scale_factor(scale)},
+                {view_width, 0, canvas_width, canvas_height}};
             layout.count = 3;
             const RECT area{0, static_cast<LONG>(bar + shift), static_cast<LONG>(view_width),
                 static_cast<LONG>(canvas_height)};
@@ -87,7 +89,7 @@ struct PresentLayout {
                 RECT window = frame.windows[index];
                 PresentRegion region;
                 if (!enlarge({window.left, window.top + static_cast<LONG>(shift), window.right,
-                    window.bottom + static_cast<LONG>(shift)}, area, scale, region)) continue;
+                    window.bottom + static_cast<LONG>(shift)}, area, ui_scale_factor(scale), region)) continue;
                 region.source.top -= shift;
                 region.source.bottom -= shift;
                 layout.regions[layout.count++] = region;
@@ -158,7 +160,7 @@ private:
 
     // A window enlarged by up to scale, as far as the area allows, in whole pixels. It stays inside the area and
     // covers its original rectangle, so none of the original remains visible around it.
-    static bool enlarge(const RECT& window, const RECT& area, unsigned scale, PresentRegion& region) noexcept {
+    static bool enlarge(const RECT& window, const RECT& area, float scale, PresentRegion& region) noexcept {
         const LONG width = window.right - window.left, height = window.bottom - window.top;
         if (width <= 0 || height <= 0 || window.left < area.left || window.top < area.top ||
             window.right > area.right || window.bottom > area.bottom) return false;

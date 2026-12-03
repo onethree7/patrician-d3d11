@@ -372,11 +372,12 @@ __declspec(naked) void top_bar_layout() {
 unsigned top_bar_scale() noexcept {
     const sgl::DisplaySize size{game_width, game_height};
     const auto display = sgl::display_size_for_game(size, sgl::active_ui_scale());
-    return display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) : 1;
+    return display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) : sgl::ui_scale_unit;
 }
 
 std::int32_t __cdecl top_bar_content_width(std::int32_t width) noexcept {
-    return width / static_cast<std::int32_t>(top_bar_scale());
+    return width < 0 ? width : static_cast<std::int32_t>(sgl::divide_by_ui_scale(static_cast<unsigned>(width),
+        top_bar_scale()));
 }
 
 // FUN_00429fe0 reads the top bar's width (city frame element +0xa90) into EBP and [esp+0x14].
@@ -396,9 +397,9 @@ __declspec(naked) void top_bar_width_hook() {
 }
 
 // The top bar centers the city name (FUN_004285c0, three branches) on half the city view's width; with a ui scale
-// the bar's contents are laid out over 1/scale of it.
+// the bar's contents are laid out over 1/scale of it. city_name_area_hook marks the same center for redrawing.
 std::int32_t __cdecl top_bar_center(std::int32_t view_width) noexcept {
-    return view_width / 2 / static_cast<std::int32_t>(top_bar_scale());
+    return top_bar_content_width(view_width) / 2;
 }
 
 // Each replaces "cdq / sub eax, edx / sar eax, 1 / push eax" after the view width is read into EAX.
@@ -1115,7 +1116,7 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
     const auto pixel_size = bytes_per_pixel(image.format);
     const auto pitch = (width * pixel_size + 3u) & ~3u;
     if (!image.pixels.empty()) {
-        const auto maximum_pitch = (2276u * pixel_size + 3u) & ~3u;
+        const auto maximum_pitch = (2560u * pixel_size + 3u) & ~3u;
         const auto capacity = static_cast<std::uint64_t>(maximum_pitch) * image.height;
         if (capacity > SIZE_MAX) sgl::unimplemented("game resolution: top bar image capacity");
         try { image.pixels.reserve(static_cast<std::size_t>(capacity)); }
@@ -1128,8 +1129,9 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
         // With a ui scale only the first 1/scale of the bar is presented, enlarged (top_bar_width_hook); the artwork
         // spans that part, repeated over the rest. At 2560x1440 and scale 2 that part has the original width.
         const auto display = sgl::display_size_for_game(size, sgl::active_ui_scale());
-        const unsigned scale = display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) : 1;
-        const unsigned content = width / scale;
+        const unsigned scale = display.width ? sgl::effective_ui_scale(display, sgl::active_ui_scale()) :
+            sgl::ui_scale_unit;
+        const unsigned content = sgl::divide_by_ui_scale(width, scale);
         for (unsigned y = 0; y < image.height; ++y) {
             for (unsigned x = 0; x < width; ++x) {
                 const unsigned cx = x % content;
