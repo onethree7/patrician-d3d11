@@ -1461,17 +1461,16 @@ extern "C" void __cdecl sgl_ShotDown() {
 // Windows also draw soft shadows over the view and soft text over themselves. The window's shape (window_shape, opaque
 // where it is window) is therefore what is not reached from the rectangle's edge through pixels the window drew less
 // than opaquely; it is worked out on the CPU when a window has drawn, and again after draws near its edge.
-// The game redraws the view (its handle -4) through a clipper that leaves out what windows cover, and that clipper can
-// reach into a window's rectangle, such as a scroll's transparent margins. Such draws clear the coverage within the
-// clipper's rectangles they reach into a window, so what the view draws after a window is not part of its shape, while
-// a window drawn over the view afterwards covers it again.
+// Every frame the game redraws the view (its handle -4) and then restores the windows over it in 32-pixel tiles from a
+// screen-sized copy of the screen, which holds the view as it was under the window's transparent parts. Neither is the
+// window drawing itself, so neither is repeated on the coverage: the view's clipper reaches into window rectangles, and
+// the restored tiles are opaque even where the window is not.
 enum class Coverage : std::uint8_t { Pending, Covered, Unknown };
 static void* window_coverage = nullptr;
 static void* window_shape = nullptr;
 static std::array<RECT, sgl::max_present_windows> coverage_windows{};
 static std::array<Coverage, sgl::max_present_windows> coverage_states{};
 static std::array<bool, sgl::max_present_windows> coverage_shape_stale{};
-static void* coverage_eraser = nullptr;
 static bool view_destination = false;
 constexpr LONG shape_edge_band = 24;
 constexpr std::uint8_t opaque_alpha = 230;
@@ -1598,7 +1597,9 @@ static void refresh_coverage_windows() {
     coverage_window_count = count;
 }
 
-// The coverage texture for a draw to the screen that may draw a window (destination in screen pixels), or null.
+// The coverage texture for a draw to the screen that may draw a window (destination in screen pixels), or null. Draws
+// of the view and copies from a screen-sized surface (the game's window restores) refresh the window list but are not
+// repeated.
 static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     if (!screen || !is_screen_texture(render_destination)) return nullptr;
     bool refresh = !coverage_windows_current;
@@ -1611,20 +1612,12 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
         }
     }
     if (refresh) refresh_coverage_windows();
-    return coverage_window_count ? coverage_texture() : nullptr;
-}
-
-// Clears the coverage in part, which lies in coverage window index.
-static void erase_coverage(const RECT& part, std::size_t index) {
-    Texture* const coverage = coverage_texture();
-    if (!coverage || (!coverage_eraser && !make_coverage_texture(coverage_eraser, {1, 1}))) return;
-    const auto eraser = textures.find(coverage_eraser);
-    if (eraser == textures.end()) return;
-    const sgl::Rect target{static_cast<float>(part.left), static_cast<float>(part.top), static_cast<float>(part.right),
-        static_cast<float>(part.bottom)};
-    if (SUCCEEDED(surface_renderer.draw(coverage_eraser, eraser->second->image, window_coverage, coverage->image,
-            {0, 0, 1, 1}, target, part, std::nullopt, sgl::BlendMode::Opaque)))
-        coverage_shape_stale[index] = true;
+    if (!coverage_window_count || view_destination) return nullptr;
+    const auto source = textures.find(render_source);
+    const auto render = surface_renderer.screen_size();
+    if (source != textures.end() && source->second->image.width == render.width &&
+        source->second->image.height == render.height) return nullptr;
+    return coverage_texture();
 }
 
 // Calls draw with each part of clip inside a coverage window.
@@ -1632,10 +1625,6 @@ template <typename Draw> static void cover_windows(const RECT& clip, Draw&& draw
     for (std::size_t index = 0; index < coverage_window_count; ++index) {
         RECT part = clip;
         if (!intersect_with(part, coverage_windows[index])) continue;
-        if (view_destination) {
-            if (clipping_mode == 2 || clipping_mode == 3) erase_coverage(part, index);
-            continue;
-        }
         if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Covered;
         const RECT& window = coverage_windows[index];
         if (part.left < window.left + shape_edge_band || part.top < window.top + shape_edge_band ||
