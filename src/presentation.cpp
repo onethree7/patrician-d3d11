@@ -321,6 +321,8 @@ void Presentation::close() noexcept {
     margin_vertex_shader_.Reset();
     margin_pixel_shader_.Reset();
     margin_constants_.Reset();
+    margin_backdrop_view_.Reset();
+    margin_backdrop_.Reset();
     nis_scaler_.reset();
     swap_chain_.Reset();
     if (context) context->Flush();
@@ -550,12 +552,14 @@ HRESULT Presentation::copy_region(ID3D11DeviceContext* context, ID3D11ShaderReso
 }
 
 namespace {
-// Over an enlarged window (dest: its output pixels; source: its game surface pixels), draws the view at native size
-// (render = output - offset) outside the window's shape (memory_texture: window coverage) and its own place.
+// Over an enlarged window (dest: its output pixels; source: its game surface pixels), restores the output as it was
+// before any window was drawn (backdrop: the view, already filtered to the output) outside the window's shape
+// (memory_texture: window coverage) and outside its own place, where the view shows the window at native size. to_game
+// maps an output pixel center to the game surface: game = position * to_game.x - to_game.yz.
 constexpr char margin_shader[] = R"(
-Texture2D<float4> surface : register(t0);
+Texture2D<float4> backdrop : register(t0);
 Texture2D<float4> shape : register(t1);
-cbuffer Margins : register(b0) { int4 dest; int4 source; int4 offset; };
+cbuffer Margins : register(b0) { int4 dest; int4 source; float4 to_game; };
 float4 vertex_main(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2((id << 1) & 2, id & 2);
     return float4(corner * float2(2, -2) + float2(-1, 1), 0, 1);
@@ -565,9 +569,9 @@ float4 pixel_main(float4 position : SV_Position) : SV_Target {
     int2 size = source.zw - source.xy;
     int2 texel = clamp(int2((float2(pixel - dest.xy) + 0.5) * float2(size) / float2(dest.zw - dest.xy)), int2(0, 0), size - 1);
     if (shape.Load(int3(source.xy + texel, 0)).a > 0.5) discard;
-    int2 view = pixel - offset.xy;
-    if (all(view >= source.xy) && all(view < source.zw)) discard;
-    return float4(surface.Load(int3(view, 0)).rgb, 1);
+    float2 view = position.xy * to_game.x - to_game.yz;
+    if (all(view >= float2(source.xy)) && all(view < float2(source.zw))) discard;
+    return float4(backdrop.Load(int3(pixel, 0)).rgb, 1);
 }
 )";
 
@@ -577,9 +581,32 @@ RECT pixel_rect(const Rect& rect) noexcept {
 }
 }
 
+HRESULT Presentation::ensure_margin_backdrop() noexcept {
+    D3D11_TEXTURE2D_DESC desc{};
+    back_buffer_->GetDesc(&desc);
+    if (margin_backdrop_) {
+        D3D11_TEXTURE2D_DESC current{};
+        margin_backdrop_->GetDesc(&current);
+        if (current.Width == desc.Width && current.Height == desc.Height && current.Format == desc.Format) return S_OK;
+        margin_backdrop_view_.Reset();
+        margin_backdrop_.Reset();
+    }
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags = 0;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.CPUAccessFlags = 0;
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &margin_backdrop_);
+    if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(margin_backdrop_.Get(), nullptr, &margin_backdrop_view_);
+    if (FAILED(hr)) {
+        margin_backdrop_view_.Reset();
+        margin_backdrop_.Reset();
+    }
+    return hr;
+}
+
 HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Compositor& compositor,
-    ID3D11ShaderResourceView* source, ID3D11ShaderResourceView* coverage, const PresentRegion& window,
-    const PresentRegion& view) noexcept {
+    ID3D11ShaderResourceView* coverage, const RECT& dest, const PresentRegion& window, const PresentRegion& view,
+    const ScreenTransform& transform) noexcept {
     if (!margin_pixel_shader_) {
         ComPtr<ID3DBlob> vertex_code, pixel_code;
         HRESULT hr = D3DCompile(margin_shader, sizeof(margin_shader) - 1, nullptr, nullptr, nullptr, "vertex_main",
@@ -592,6 +619,7 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
             pixel_code->GetBufferSize(), nullptr, &margin_pixel_shader_);
         D3D11_BUFFER_DESC buffer{};
         buffer.ByteWidth = 48;
+        static_assert(sizeof(std::int32_t) * 8 + sizeof(float) * 4 == 48);
         buffer.Usage = D3D11_USAGE_DEFAULT;
         buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&buffer, nullptr, &margin_constants_);
@@ -600,13 +628,17 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
             return hr;
         }
     }
-    const RECT dest = pixel_rect(window.destination);
+    if (!margin_backdrop_view_) return E_UNEXPECTED;
     const RECT pixels = pixel_rect(window.source);
-    const std::int32_t constants[12] = {dest.left, dest.top, dest.right, dest.bottom,
-        pixels.left, pixels.top, pixels.right, pixels.bottom,
-        static_cast<std::int32_t>(view.destination.left - view.source.left),
-        static_cast<std::int32_t>(view.destination.top - view.source.top), 0, 0};
-    context->UpdateSubresource(margin_constants_.Get(), 0, nullptr, constants, 0, 0);
+    struct {
+        std::int32_t dest[4];
+        std::int32_t source[4];
+        float to_game[4];
+    } constants{{dest.left, dest.top, dest.right, dest.bottom}, {pixels.left, pixels.top, pixels.right, pixels.bottom},
+        {static_cast<float>(1.0 / transform.scale),
+            static_cast<float>(transform.offset_x / transform.scale + view.destination.left - view.source.left),
+            static_cast<float>(transform.offset_y / transform.scale + view.destination.top - view.source.top), 0}};
+    context->UpdateSubresource(margin_constants_.Get(), 0, nullptr, &constants, 0, 0);
     const D3D11_VIEWPORT viewport{static_cast<float>(dest.left), static_cast<float>(dest.top),
         static_cast<float>(dest.right - dest.left), static_cast<float>(dest.bottom - dest.top), 0, 1};
     ID3D11RenderTargetView* target = target_.Get();
@@ -620,7 +652,7 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
     context->VSSetShader(margin_vertex_shader_.Get(), nullptr, 0);
     context->GSSetShader(nullptr, nullptr, 0);
     context->PSSetShader(margin_pixel_shader_.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* views[] = {source, coverage};
+    ID3D11ShaderResourceView* views[] = {margin_backdrop_view_.Get(), coverage};
     context->PSSetShaderResources(0, 2, views);
     ID3D11Buffer* buffer = margin_constants_.Get();
     context->PSSetConstantBuffers(0, 1, &buffer);
@@ -645,11 +677,10 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         back_buffer_->GetDesc(&current);
         if (saved.Width == current.Width && saved.Height == current.Height) context->CopyResource(back_buffer_.Get(), game_frame_.Get());
     }
-    const bool native = transform.scale == 1.0 && transform.offset_x == 0.0 && transform.offset_y == 0.0;
     // In a ScaledSidebar layout, region 1 is the view at native size and regions from 3 on are game windows; those whose
     // draws all went to the coverage texture show the view where they cover nothing.
     std::array<bool, std::tuple_size_v<decltype(PresentLayout::regions)>> covered{};
-    if (view == PresentView::ScaledSidebar && native && coverage.view) {
+    if (view == PresentView::ScaledSidebar && coverage.view && SUCCEEDED(ensure_margin_backdrop())) {
         for (std::size_t index = 3; index < layout.count; ++index) {
             const RECT rect = pixel_rect(layout.regions[index].source);
             for (std::size_t window = 0; window < coverage.count && !covered[index]; ++window)
@@ -671,6 +702,9 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
             static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
         Rect output_rect = transform.map(region.destination);
+        // The margins show the view and the bars as drawn before any window, not windows listed below this one.
+        if (index == 3 && std::any_of(covered.begin(), covered.end(), [](bool value) { return value; }))
+            context->CopyResource(margin_backdrop_.Get(), back_buffer_.Get());
         const bool enlarged = clip.right - clip.left != source_pixels.right - source_pixels.left ||
             clip.bottom - clip.top != source_pixels.bottom - source_pixels.top;
         if (enlarged) {
@@ -709,8 +743,8 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             region_rect, output_rect, clip, sampling);
         if (FAILED(hr)) return hr;
         if (covered[index]) {
-            const HRESULT margins = draw_window_margins(context, compositor, source, coverage.view, region,
-                layout.regions[1]);
+            const HRESULT margins = draw_window_margins(context, compositor, coverage.view, clip, region,
+                layout.regions[1], transform);
             if (FAILED(margins)) {
                 const HRESULT removed = device_->GetDeviceRemovedReason();
                 if (FAILED(removed)) return removed;

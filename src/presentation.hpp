@@ -80,8 +80,13 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> margin_vertex_shader_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> margin_pixel_shader_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> margin_constants_;
-    HRESULT draw_window_margins(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
-        ID3D11ShaderResourceView* coverage, const PresentRegion& window, const PresentRegion& view) noexcept;
+    // The output after the view and the bars are drawn, before any enlarged window.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> margin_backdrop_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> margin_backdrop_view_;
+    HRESULT ensure_margin_backdrop() noexcept;
+    HRESULT draw_window_margins(ID3D11DeviceContext* context, Compositor& compositor,
+        ID3D11ShaderResourceView* coverage, const RECT& dest, const PresentRegion& window, const PresentRegion& view,
+        const ScreenTransform& transform) noexcept;
     UINT render_width_ = 0;
     UINT render_height_ = 0;
     UINT output_width_ = 0;
