@@ -125,6 +125,32 @@ bool map_mouse_message(MSG& message) noexcept {
     return true;
 }
 
+bool same_frame(const sgl::PresentFrame& a, const sgl::PresentFrame& b) noexcept {
+    if (a.view != b.view || a.logical.width != b.logical.width || a.logical.height != b.logical.height ||
+        a.window_count != b.window_count) return false;
+    for (std::size_t i = 0; i < a.window_count; ++i)
+        if (!EqualRect(&a.windows[i], &b.windows[i])) return false;
+    return true;
+}
+
+// The game keeps the position of the last mouse message. When the layout moves what lies under a resting cursor
+// (an enlarged window opens or closes under it), that position now names another place on screen, and the cursor,
+// drawn at it, jumps. Sending the resting position again lets the hook map it through the new layout.
+void repeat_mouse_position() noexcept {
+    POINT point{};
+    RECT client{};
+    if (!mouse_window || !GetCursorPos(&point) || WindowFromPoint(point) != mouse_window ||
+        !ScreenToClient(mouse_window, &point) || !GetClientRect(mouse_window, &client) ||
+        !PtInRect(&client, point)) return;
+    WPARAM keys = 0;
+    if (GetKeyState(VK_LBUTTON) < 0) keys |= MK_LBUTTON;
+    if (GetKeyState(VK_RBUTTON) < 0) keys |= MK_RBUTTON;
+    if (GetKeyState(VK_MBUTTON) < 0) keys |= MK_MBUTTON;
+    if (GetKeyState(VK_SHIFT) < 0) keys |= MK_SHIFT;
+    if (GetKeyState(VK_CONTROL) < 0) keys |= MK_CONTROL;
+    PostMessageW(mouse_window, WM_MOUSEMOVE, keys, MAKELPARAM(point.x, point.y));
+}
+
 LRESULT CALLBACK mouse_message_proc(int code, WPARAM remove_mode, LPARAM data) {
     if (code == HC_ACTION && remove_mode == PM_REMOVE && data) {
         auto* message = reinterpret_cast<MSG*>(data);
@@ -200,9 +226,15 @@ bool map_game_point_to_client(int& x, int& y) noexcept {
 }
 
 void set_mouse_input_layout(const PresentFrame& frame, unsigned ui_scale) noexcept {
-    std::lock_guard<std::mutex> lock(layout_mutex);
-    present_frame = frame;
-    present_ui_scale = ui_scale ? ui_scale : sgl::ui_scale_unit;
+    const unsigned scale = ui_scale ? ui_scale : sgl::ui_scale_unit;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(layout_mutex);
+        changed = !same_frame(present_frame, frame) || present_ui_scale != scale;
+        present_frame = frame;
+        present_ui_scale = scale;
+    }
+    if (changed) repeat_mouse_position();
 }
 
 }
