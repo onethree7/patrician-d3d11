@@ -709,13 +709,74 @@ int __cdecl decode_accelerated_map(void* image, const char* path, std::uint8_t* 
     return result;
 }
 
+// A 24-bit bottom-up BMP resampled (bilinear) to a smaller size, as a new 24-bit BMP.
+bool resample_map_asset(const std::vector<std::uint8_t>& source, sgl::DisplaySize size, std::vector<std::uint8_t>& bytes) {
+    std::uint32_t pixel_offset = 0, width = 0;
+    std::int32_t height = 0;
+    std::uint16_t bits_per_pixel = 0;
+    std::memcpy(&pixel_offset, source.data() + 10, sizeof(pixel_offset));
+    std::memcpy(&width, source.data() + 18, sizeof(width));
+    std::memcpy(&height, source.data() + 22, sizeof(height));
+    std::memcpy(&bits_per_pixel, source.data() + 28, sizeof(bits_per_pixel));
+    const std::uint32_t source_pitch = (width * 3u + 3u) & ~3u;
+    if (bits_per_pixel != 24 || height <= 0 || size.width > width || size.height > static_cast<std::uint32_t>(height) ||
+        pixel_offset + static_cast<std::uint64_t>(source_pitch) * height > source.size()) return false;
+    const std::uint32_t pitch = (size.width * 3u + 3u) & ~3u;
+    const std::uint32_t image_size = pitch * size.height;
+    std::vector<std::uint8_t> out(54 + static_cast<std::size_t>(image_size));
+    const auto put = [&](std::size_t at, std::uint32_t value, std::size_t length) { std::memcpy(out.data() + at, &value, length); };
+    out[0] = 'B';
+    out[1] = 'M';
+    put(2, static_cast<std::uint32_t>(out.size()), 4);
+    put(10, 54, 4);
+    put(14, 40, 4);
+    put(18, size.width, 4);
+    put(22, size.height, 4);
+    put(26, 1, 2);
+    put(28, 24, 2);
+    put(34, image_size, 4);
+    // Rows are stored bottom-up in both images; the scale maps pixel centers.
+    const double sx = static_cast<double>(width) / size.width;
+    const double sy = static_cast<double>(height) / size.height;
+    const auto* pixels = source.data() + pixel_offset;
+    for (std::uint32_t y = 0; y < size.height; ++y) {
+        const double fy = (std::max)(0.0, (y + 0.5) * sy - 0.5);
+        const auto y0 = (std::min)(static_cast<std::uint32_t>(fy), static_cast<std::uint32_t>(height) - 1);
+        const auto y1 = (std::min)(y0 + 1, static_cast<std::uint32_t>(height) - 1);
+        const double wy = fy - y0;
+        const auto* row0 = pixels + static_cast<std::size_t>(y0) * source_pitch;
+        const auto* row1 = pixels + static_cast<std::size_t>(y1) * source_pitch;
+        auto* row = out.data() + 54 + static_cast<std::size_t>(y) * pitch;
+        for (std::uint32_t x = 0; x < size.width; ++x) {
+            const double fx = (std::max)(0.0, (x + 0.5) * sx - 0.5);
+            const auto x0 = (std::min)(static_cast<std::uint32_t>(fx), width - 1);
+            const auto x1 = (std::min)(x0 + 1, width - 1);
+            const double wx = fx - x0;
+            for (std::uint32_t c = 0; c < 3; ++c) {
+                const double top = row0[x0 * 3 + c] * (1 - wx) + row0[x1 * 3 + c] * wx;
+                const double bottom = row1[x0 * 3 + c] * (1 - wx) + row1[x1 * 3 + c] * wx;
+                row[x * 3 + c] = static_cast<std::uint8_t>(top * (1 - wy) + bottom * wy + 0.5);
+            }
+        }
+    }
+    bytes = std::move(out);
+    return true;
+}
+
+// One map per supported display size, at its game size. A game size of a ui scale has no file of its own; it gets
+// the 2560x1440 map resampled, so the game's map layout and the renderer's map texture use the same image.
 bool load_accelerated_map_assets(const std::filesystem::path& executable, std::string& error) {
     const auto directory = executable.parent_path() / L"renderer-assets" / L"fast-forward-map";
+    std::vector<std::uint8_t> largest;
+    const auto largest_path = directory / L"Vollansichtskarte2560.bmp";
     for (std::size_t index = 1; index < supported_sizes.size(); ++index) {
         const auto size = game_size(index);
-        const auto filename = L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp";
-        if (!read_map_asset(directory / filename, size, accelerated_map_assets[index])) {
-            error = "Fast-forward map asset is missing or invalid: " + (directory / filename).string();
+        const auto path = directory / (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
+        if (read_map_asset(path, size, accelerated_map_assets[index])) continue;
+        if (!(size.width < supported_sizes[index].width &&
+                (!largest.empty() || read_map_asset(largest_path, {2560, 1440}, largest)) &&
+                resample_map_asset(largest, size, accelerated_map_assets[index]))) {
+            error = "Fast-forward map asset is missing or invalid: " + path.string();
             accelerated_map_assets = {};
             return false;
         }
@@ -954,6 +1015,15 @@ bool sgl::refresh_accelerated_map_layout() noexcept {
 
 sgl::DisplaySize sgl::current_game_resolution() noexcept {
     return {game_width, game_height};
+}
+
+const std::vector<std::uint8_t>* sgl::fast_forward_map_asset(DisplaySize size) noexcept {
+    for (std::uint32_t index = 1; index < supported_sizes.size(); ++index) {
+        const auto candidate = game_size(index);
+        if (candidate.width == size.width && candidate.height == size.height)
+            return accelerated_map_assets[index].empty() ? nullptr : &accelerated_map_assets[index];
+    }
+    return nullptr;
 }
 
 sgl::DisplaySize sgl::fast_forward_map_source_size() noexcept {
