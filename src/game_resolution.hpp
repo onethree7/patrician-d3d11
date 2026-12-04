@@ -37,6 +37,8 @@ DisplaySize pending_game_resolution() noexcept;
 DisplayApplyResult apply_options_display_resolution(std::string& error);
 DisplaySize current_game_resolution() noexcept;
 DisplaySize fast_forward_map_source_size() noexcept;
+// The encoded fast-forward map (BMP) for a game size, as loaded for the game's own map decoder, or null.
+const std::vector<std::uint8_t>* fast_forward_map_asset(DisplaySize size) noexcept;
 void set_fast_forward_map_source_size(DisplaySize size) noexcept;
 // The game's visible windows (dialogs, notifications, building pictures) inside the city or sea view, as game
 // screen rectangles in drawing order; at most windows.size(). Windows nested in another are left out.

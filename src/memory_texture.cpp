@@ -338,92 +338,27 @@ bool is_fast_forward_map(const char* name) noexcept {
     return name && _stricmp(name, fast_forward_map_name.data()) == 0;
 }
 
-// The 2560x1440 map resampled to a smaller true-color size (bilinear), for game sizes without their own asset.
-bool resample_fast_forward_map(sgl::DecodedImage& image, sgl::DisplaySize size) {
-    if (image.format != sgl::ImageFormat::Bgr24 || !size.width || !size.height || size.width > image.width ||
-        size.height > image.height) return false;
-    const std::uint32_t pitch = (size.width * 3u + 3u) & ~3u;
-    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(pitch) * size.height);
-    const double sx = static_cast<double>(image.width) / size.width;
-    const double sy = static_cast<double>(image.height) / size.height;
-    for (std::uint32_t y = 0; y < size.height; ++y) {
-        const double fy = (std::max)(0.0, (y + 0.5) * sy - 0.5);
-        const auto y0 = (std::min)(static_cast<std::uint32_t>(fy), image.height - 1);
-        const auto y1 = (std::min)(y0 + 1, image.height - 1);
-        const double wy = fy - y0;
-        const auto* row0 = image.pixels.data() + static_cast<std::size_t>(y0) * image.pitch;
-        const auto* row1 = image.pixels.data() + static_cast<std::size_t>(y1) * image.pitch;
-        auto* out = pixels.data() + static_cast<std::size_t>(y) * pitch;
-        for (std::uint32_t x = 0; x < size.width; ++x) {
-            const double fx = (std::max)(0.0, (x + 0.5) * sx - 0.5);
-            const auto x0 = (std::min)(static_cast<std::uint32_t>(fx), image.width - 1);
-            const auto x1 = (std::min)(x0 + 1, image.width - 1);
-            const double wx = fx - x0;
-            for (int c = 0; c < 3; ++c) {
-                const double top = row0[x0 * 3 + c] * (1 - wx) + row0[x1 * 3 + c] * wx;
-                const double bottom = row1[x0 * 3 + c] * (1 - wx) + row1[x1 * 3 + c] * wx;
-                out[x * 3 + c] = static_cast<std::uint8_t>(top * (1 - wy) + bottom * wy + 0.5);
-            }
-        }
-    }
-    image.pixels = std::move(pixels);
-    image.pitch = pitch;
-    image.width = size.width;
-    image.height = size.height;
-    return true;
-}
-
+// The renderer's copy of the fast-forward map decodes the same image the game's own map decoder is given
+// (game_resolution: fast_forward_map_asset), so both agree on its size.
 bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
     sgl::DisplaySize size, bool pixels, sgl::DecodedImage& image) noexcept {
     if (!is_fast_forward_map(name) || size.width <= 1280) return false;
+    const auto* asset = sgl::fast_forward_map_asset(size);
+    if (!asset) return false;
     try {
-        const auto directory = game_directory();
-        if (directory.empty()) return false;
-        // One asset per supported display width; the narrower game sizes of a ui scale are resampled from the
-        // 2560x1440 asset.
-        const auto assets = directory / L"renderer-assets" / L"fast-forward-map";
-        auto asset_path = assets / (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
-        sgl::DisplaySize source = size;
-        std::error_code exists_error;
-        if (!std::filesystem::exists(asset_path, exists_error) && size.width < 2560 && size.height <= 1440) {
-            asset_path = assets / L"Vollansichtskarte2560.bmp";
-            source = {2560, 1440};
-        }
-        std::error_code error;
-        const auto asset_size = std::filesystem::file_size(asset_path, error);
-        constexpr std::uintmax_t maximum_asset_size = 32u * 1024u * 1024u;
-        if (error || asset_size == 0 || asset_size > maximum_asset_size || asset_size > LONG_MAX) return false;
-
-        std::vector<std::uint8_t> encoded(static_cast<std::size_t>(asset_size));
-        std::ifstream input(asset_path, std::ios::binary);
-        if (!input || !input.read(reinterpret_cast<char*>(encoded.data()), static_cast<std::streamsize>(encoded.size())) ||
-            static_cast<std::size_t>(input.gcount()) != encoded.size()) return false;
-
+        auto encoded = *asset;
         const auto result = pixels ? decoder.decode(name, encoded, image) : decoder.inspect(name, encoded, image);
         // The QHD assets are true color, the others 8-bit.
         const auto true_color_format = pixels ? sgl::ImageFormat::Bgr24 : sgl::ImageFormat::Bgra32;
-        const auto source_width = source.width;
-        const auto source_height = source.height;
-        if (FAILED(result) || image.width != source_width || image.height != source_height ||
+        if (FAILED(result) || image.width != size.width || image.height != size.height ||
             (image.format != true_color_format && image.format != sgl::ImageFormat::Indexed8) ||
             (!image.palette.empty() && image.palette.size() != 1024)) return false;
-
         const auto pixel_size = sgl::bytes_per_pixel(image.format);
-        if (pixels && (image.pitch < static_cast<std::uint64_t>(source_width) * pixel_size ||
-            static_cast<std::uint64_t>(image.pitch) * source_height > image.pixels.size())) return false;
-        if (pixels && (source.width != size.width || source.height != size.height) &&
-            !resample_fast_forward_map(image, size)) return false;
-        if (!pixels) {
-            image.pitch = (size.width * pixel_size + 3u) & ~3u;
-        }
-        image.width = size.width;
-        image.height = size.height;
+        if (pixels && (image.pitch < static_cast<std::uint64_t>(size.width) * pixel_size ||
+            static_cast<std::uint64_t>(image.pitch) * size.height > image.pixels.size())) return false;
+        if (!pixels) image.pitch = (size.width * pixel_size + 3u) & ~3u;
         return true;
     } catch (const std::bad_alloc&) {
-        return false;
-    } catch (const std::filesystem::filesystem_error&) {
-        return false;
-    } catch (const std::length_error&) {
         return false;
     }
 }
