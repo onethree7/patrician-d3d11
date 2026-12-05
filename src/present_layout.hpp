@@ -15,11 +15,15 @@ namespace sgl {
 // Fill: the render surface is stretched over the canvas (full-screen views without the sidebar).
 // ScaledSidebar: the game view stays 1:1 and the sidebar is enlarged by the ui scale, anchored to the canvas's
 // right edge; only the sidebar's top render_height / ui_scale rows fit, which covers its controls. Game windows
-// (dialogs, notifications) inside the view are enlarged in place, up to the ui scale.
+// (dialogs, notifications) inside the view are enlarged in place, up to the ui scale; a popup reaching from the view
+// into the sidebar (a sidebar dropdown) may grow over the sidebar too.
 // Menu: a classic menu's logical screen is fitted to the canvas, as it is without a ui scale.
 enum class PresentView { Uniform, Fill, ScaledSidebar, Menu };
 
 constexpr std::size_t max_present_windows = 8;
+// ScaledSidebar: the top bar, the view and the sidebar, then the windows.
+constexpr std::size_t fixed_present_regions = 3;
+constexpr std::size_t max_present_regions = fixed_present_regions + max_present_windows;
 
 // What one presented frame shows: the view, the logical screen of a menu and, for ScaledSidebar, the visible game
 // windows as render-surface rectangles in drawing order.
@@ -42,7 +46,7 @@ struct PresentRegion {
 struct PresentLayout {
     DisplaySize render{};
     DisplaySize canvas{};
-    std::array<PresentRegion, 2 + max_present_windows> regions{};
+    std::array<PresentRegion, max_present_regions> regions{};
     std::size_t count = 0;
 
     static bool create(const PresentFrame& frame, DisplaySize render, unsigned ui_scale,
@@ -82,14 +86,16 @@ struct PresentLayout {
             layout.regions[1] = {{0, bar, view_width, h}, {0, bar + shift, view_width, h + shift}};
             layout.regions[2] = {{view_width, 0, w, canvas_height / ui_scale_factor(scale)},
                 {view_width, 0, canvas_width, canvas_height}};
-            layout.count = 3;
-            const RECT area{0, static_cast<LONG>(bar + shift), static_cast<LONG>(view_width),
+            layout.count = fixed_present_regions;
+            const RECT view_area{0, static_cast<LONG>(bar + shift), static_cast<LONG>(view_width),
                 static_cast<LONG>(canvas_height)};
+            const RECT canvas_area{0, view_area.top, static_cast<LONG>(display.width), view_area.bottom};
             for (std::size_t index = 0; index < frame.window_count && index < max_present_windows; ++index) {
-                RECT window = frame.windows[index];
+                const RECT& window = frame.windows[index];
                 PresentRegion region;
                 if (!enlarge({window.left, window.top + static_cast<LONG>(shift), window.right,
-                    window.bottom + static_cast<LONG>(shift)}, area, ui_scale_factor(scale), region)) continue;
+                    window.bottom + static_cast<LONG>(shift)}, window.right > view_area.right ? canvas_area : view_area,
+                    ui_scale_factor(scale), region)) continue;
                 region.source.top -= shift;
                 region.source.bottom -= shift;
                 layout.regions[layout.count++] = region;

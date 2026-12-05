@@ -110,10 +110,30 @@ int wmain() {
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(1000, 50), 666, 33) &&
         mapped(window, WM_MOUSEMOVE, MAKELPARAM(2559, 1439), 2417, 959);
 
+    // A sidebar dropdown reaching from the view into the sidebar (220x566 at 1970,444) grows by 1.5 over both:
+    // centred on its place 21 rows lower, to 1915,324-2245,1173.
+    sgl::PresentFrame with_popup{sgl::PresentView::ScaledSidebar};
+    with_popup.windows[0] = {1970, 444, 2190, 1010};
+    with_popup.window_count = 1;
+    sgl::set_mouse_input_layout(with_popup, 6);
+    const bool sidebar_popup_mapped = mapped(window, WM_LBUTTONDOWN, MAKELPARAM(1915, 324), 1970, 444) &&
+        mapped(window, WM_LBUTTONUP, MAKELPARAM(2244, 1172), 2189, 1009);
+    // Every window slot taken: the top bar, the view, the sidebar and eight windows.
+    sgl::PresentFrame full{sgl::PresentView::ScaledSidebar};
+    for (std::size_t index = 0; index < sgl::max_present_windows; ++index) {
+        const LONG left = 10 + static_cast<LONG>(index) * 200;
+        full.windows[index] = {left, 100, left + 100, 200};
+    }
+    full.window_count = sgl::max_present_windows;
+    sgl::PresentLayout full_layout;
+    const bool all_windows_laid_out = sgl::PresentLayout::create(full, {2418, 1419}, 6, full_layout) &&
+        full_layout.count == sgl::max_present_regions;
+
     sgl::remove_mouse_input_transform();
     DestroyWindow(window);
 
     return outside_down_blocked && outside_move_clamped && inside_down_mapped && outside_up_clamped &&
         mode_edges_mapped && outside_drag_release_clamped && scaled_sidebar_mapped && points_to_client &&
-        window_mapped && fill_mapped && menu_mapped && fractional_scale_mapped ? 0 : 3;
+        window_mapped && fill_mapped && menu_mapped && fractional_scale_mapped && sidebar_popup_mapped &&
+        all_windows_laid_out ? 0 : 3;
 }

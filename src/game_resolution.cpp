@@ -1155,7 +1155,10 @@ std::size_t sgl::visible_game_windows(std::array<RECT, max_present_windows>& win
         const auto& element = shown[index];
         if (element.width <= 0 || element.height <= 0) continue;
         const RECT rect{element.left, element.top, element.left + element.width, element.top + element.height};
-        if (rect.left < 0 || rect.top < view_top || rect.right > view_right || rect.bottom > view_bottom) continue;
+        // Elements inside the sidebar belong to it; a popup reaching from the view into it (a sidebar dropdown) is a
+        // window of its own.
+        if (rect.left < 0 || rect.top < view_top || rect.left >= view_right ||
+            rect.right > static_cast<LONG>(game_width) || rect.bottom > view_bottom) continue;
         // The city and sea views themselves fill the view area.
         if (element.width * 10 >= view_right * 9 && element.height * 10 >= (view_bottom - view_top) * 9) continue;
         candidates[candidate_count++] = rect;

@@ -687,7 +687,7 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
     // draws all went to the coverage texture show the view where they cover nothing.
     std::array<bool, std::tuple_size_v<decltype(PresentLayout::regions)>> covered{};
     if (view == PresentView::ScaledSidebar && coverage.view && SUCCEEDED(ensure_margin_backdrop())) {
-        for (std::size_t index = 3; index < layout.count; ++index) {
+        for (std::size_t index = fixed_present_regions; index < layout.count; ++index) {
             const RECT rect = pixel_rect(layout.regions[index].source);
             for (std::size_t window = 0; window < coverage.count && !covered[index]; ++window)
                 covered[index] = EqualRect(&rect, &coverage.windows[window]) != FALSE;
@@ -709,7 +709,7 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
         Rect output_rect = transform.map(region.destination);
         // The margins show the view and the bars as drawn before any window, not windows listed below this one.
-        if (index == 3 && std::any_of(covered.begin(), covered.end(), [](bool value) { return value; }))
+        if (index == fixed_present_regions && std::any_of(covered.begin(), covered.end(), [](bool value) { return value; }))
             context->CopyResource(margin_backdrop_.Get(), back_buffer_.Get());
         const bool enlarged = clip.right - clip.left != source_pixels.right - source_pixels.left ||
             clip.bottom - clip.top != source_pixels.bottom - source_pixels.top;
