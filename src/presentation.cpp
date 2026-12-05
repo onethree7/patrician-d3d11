@@ -324,6 +324,7 @@ void Presentation::close() noexcept {
     back_buffer_.Reset();
     game_frame_.Reset();
     region_copies_ = {};
+    sidebar_backdrop_.Reset();
     margin_vertex_shader_.Reset();
     margin_pixel_shader_.Reset();
     margin_constants_.Reset();
@@ -587,6 +588,32 @@ RECT pixel_rect(const Rect& rect) noexcept {
 }
 }
 
+void Presentation::hide_popups_in_sidebar(ID3D11DeviceContext* context, const PresentLayout& layout,
+    const RECT& sidebar) noexcept {
+    ID3D11Texture2D* const copy = region_copies_[sidebar_present_region].texture.Get();
+    D3D11_TEXTURE2D_DESC desc{};
+    copy->GetDesc(&desc);
+    bool covered = false;
+    for (std::size_t index = fixed_present_regions; index < layout.count; ++index) {
+        RECT part = pixel_rect(layout.regions[index].source);
+        if (!IntersectRect(&part, &part, &sidebar)) continue;
+        covered = true;
+        if (!sidebar_backdrop_) continue;
+        const D3D11_BOX box{static_cast<UINT>(part.left - sidebar.left), static_cast<UINT>(part.top - sidebar.top), 0,
+            static_cast<UINT>(part.right - sidebar.left), static_cast<UINT>(part.bottom - sidebar.top), 1};
+        context->CopySubresourceRegion(copy, 0, box.left, box.top, 0, sidebar_backdrop_.Get(), 0, &box);
+    }
+    if (covered) return;
+    D3D11_TEXTURE2D_DESC saved{};
+    if (sidebar_backdrop_) sidebar_backdrop_->GetDesc(&saved);
+    if (!sidebar_backdrop_ || saved.Width != desc.Width || saved.Height != desc.Height) {
+        desc.BindFlags = 0;
+        sidebar_backdrop_.Reset();
+        if (FAILED(device_->CreateTexture2D(&desc, nullptr, &sidebar_backdrop_))) return;
+    }
+    context->CopyResource(sidebar_backdrop_.Get(), copy);
+}
+
 HRESULT Presentation::ensure_margin_backdrop() noexcept {
     D3D11_TEXTURE2D_DESC desc{};
     back_buffer_->GetDesc(&desc);
@@ -718,6 +745,8 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             const HRESULT copied = copy_region(context, source, index, source_pixels, copy);
             if (copied == E_OUTOFMEMORY) return copied;
             if (SUCCEEDED(copied)) {
+                if (view == PresentView::ScaledSidebar && index == sidebar_present_region)
+                    hide_popups_in_sidebar(context, layout, source_pixels);
                 region_source = copy;
                 source_width = static_cast<UINT>(source_pixels.right - source_pixels.left);
                 source_height = static_cast<UINT>(source_pixels.bottom - source_pixels.top);
@@ -750,7 +779,7 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         if (FAILED(hr)) return hr;
         if (covered[index]) {
             const HRESULT margins = draw_window_margins(context, compositor, coverage.view, clip, region,
-                layout.regions[1], transform);
+                layout.regions[view_present_region], transform);
             if (FAILED(margins)) {
                 const HRESULT removed = device_->GetDeviceRemovedReason();
                 if (FAILED(removed)) return removed;

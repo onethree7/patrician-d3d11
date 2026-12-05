@@ -75,6 +75,11 @@ private:
     std::array<RegionCopy, std::tuple_size_v<decltype(PresentLayout::regions)>> region_copies_;
     HRESULT copy_region(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, std::size_t index,
         RECT pixels, ID3D11ShaderResourceView*& copy) noexcept;
+    // The sidebar's pixels (its region copy) from the last frame without a popup reaching into it. The game draws such
+    // a popup (a trade route's city list) over the sidebar too, where the sidebar's enlargement would show it beside
+    // the enlarged popup; its place in the sidebar is shown from here instead.
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> sidebar_backdrop_;
+    void hide_popups_in_sidebar(ID3D11DeviceContext* context, const PresentLayout& layout, const RECT& sidebar) noexcept;
     // Over an enlarged window, the view at native size where the window covers nothing (memory_texture: window
     // coverage).
     Microsoft::WRL::ComPtr<ID3D11VertexShader> margin_vertex_shader_;

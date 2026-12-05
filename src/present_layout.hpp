@@ -22,6 +22,9 @@ enum class PresentView { Uniform, Fill, ScaledSidebar, Menu };
 
 constexpr std::size_t max_present_windows = 8;
 // ScaledSidebar: the top bar, the view and the sidebar, then the windows.
+constexpr std::size_t top_bar_present_region = 0;
+constexpr std::size_t view_present_region = 1;
+constexpr std::size_t sidebar_present_region = 2;
 constexpr std::size_t fixed_present_regions = 3;
 constexpr std::size_t max_present_regions = fixed_present_regions + max_present_windows;
 
@@ -82,9 +85,9 @@ struct PresentLayout {
             const auto canvas_width = static_cast<float>(display.width);
             const auto canvas_height = static_cast<float>(display.height);
             const auto bar_content = static_cast<float>(divide_by_ui_scale(render.width - sidebar_width, scale));
-            layout.regions[0] = {{0, 0, bar_content, bar}, {0, 0, view_width, bar + shift}};
-            layout.regions[1] = {{0, bar, view_width, h}, {0, bar + shift, view_width, h + shift}};
-            layout.regions[2] = {{view_width, 0, w, canvas_height / ui_scale_factor(scale)},
+            layout.regions[top_bar_present_region] = {{0, 0, bar_content, bar}, {0, 0, view_width, bar + shift}};
+            layout.regions[view_present_region] = {{0, bar, view_width, h}, {0, bar + shift, view_width, h + shift}};
+            layout.regions[sidebar_present_region] = {{view_width, 0, w, canvas_height / ui_scale_factor(scale)},
                 {view_width, 0, canvas_width, canvas_height}};
             layout.count = fixed_present_regions;
             const RECT view_area{0, static_cast<LONG>(bar + shift), static_cast<LONG>(view_width),

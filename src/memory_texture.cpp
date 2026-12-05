@@ -1600,8 +1600,9 @@ static void refresh_coverage_windows() {
 }
 
 // The coverage texture for a draw to the screen that may draw a window (destination in screen pixels), or null. Draws
-// of the view and copies from a screen-sized surface (the game's window restores) refresh the window list but are not
-// repeated.
+// of the view, copies from a screen-sized surface (the game's window restores) and draws inside the sidebar's column
+// refresh the window list but are not repeated: the game redraws its sidebar every frame, clipped around a popup
+// reaching into it, also inside the popup's rectangle beside its picture.
 static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     if (!screen || !is_screen_texture(render_destination)) return nullptr;
     bool refresh = !coverage_windows_current;
@@ -1615,8 +1616,9 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     }
     if (refresh) refresh_coverage_windows();
     if (!coverage_window_count || view_destination) return nullptr;
-    const auto source = textures.find(render_source);
     const auto render = surface_renderer.screen_size();
+    if (destination.left >= static_cast<float>(render.width - sgl::sidebar_width)) return nullptr;
+    const auto source = textures.find(render_source);
     if (source != textures.end() && source->second->image.width == render.width &&
         source->second->image.height == render.height) return nullptr;
     return coverage_texture();

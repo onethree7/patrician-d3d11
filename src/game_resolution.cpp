@@ -1111,11 +1111,17 @@ void sgl::remove_game_resolution() noexcept {
 
 namespace {
 // The game's UI root (the same object as the city layout above) lists every interface element in 16-byte entries
-// at +0x94, with their count at +0xc0 (added by FUN_004b4ce0, removed by FUN_004b4eb0). An element has its
-// position at +0x14/+0x18 and its size at +0x2c/+0x30, and is shown while the byte at +0x48 is set. Dialogs,
-// notifications and building pictures are such elements over the city or sea view.
+// at +0x94, with their count at +0xc0 (added by FUN_004b4ce0, removed by FUN_004b4eb0). An entry holds the element
+// and, at +4/+8, the screen origin of its position: zero for most elements, the list's corner for the rows of a list
+// (the goods buttons of a trade route stop). An element has its position at +0x14/+0x18 and its size at
+// +0x2c/+0x30, and is shown while the byte at +0x48 is set. Dialogs, notifications and building pictures are such
+// elements over the city or sea view.
 struct UiElementRect { std::int32_t left, top, width, height; };
 constexpr std::size_t max_ui_elements = 1024;
+
+std::int32_t read_int(const std::uint8_t* object, std::size_t offset) noexcept {
+    return *reinterpret_cast<const std::int32_t*>(object + offset);
+}
 
 // Copies the shown elements' rectangles. The list belongs to the game thread, which presents the frame.
 std::size_t read_shown_ui_elements(const std::uint8_t* root, UiElementRect* result, std::size_t capacity) noexcept {
@@ -1125,13 +1131,12 @@ std::size_t read_shown_ui_elements(const std::uint8_t* root, UiElementRect* resu
         const auto* entries = *reinterpret_cast<const std::uint8_t* const*>(root + 0x94);
         if (count <= 0 || !entries) return 0;
         for (std::int32_t index = 0; index < count && static_cast<std::size_t>(index) < max_ui_elements; ++index) {
-            const auto* element = *reinterpret_cast<const std::uint8_t* const*>(entries + index * 16);
+            const auto* entry = entries + index * 16;
+            const auto* element = *reinterpret_cast<const std::uint8_t* const*>(entry);
             if (!element || !element[0x48]) continue;
             if (found == capacity) break;
-            result[found++] = {*reinterpret_cast<const std::int32_t*>(element + 0x14),
-                *reinterpret_cast<const std::int32_t*>(element + 0x18),
-                *reinterpret_cast<const std::int32_t*>(element + 0x2c),
-                *reinterpret_cast<const std::int32_t*>(element + 0x30)};
+            result[found++] = {read_int(entry, 4) + read_int(element, 0x14), read_int(entry, 8) + read_int(element, 0x18),
+                read_int(element, 0x2c), read_int(element, 0x30)};
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
