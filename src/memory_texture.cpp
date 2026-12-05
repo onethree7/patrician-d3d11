@@ -1600,9 +1600,19 @@ static void refresh_coverage_windows() {
 }
 
 // The coverage texture for a draw to the screen that may draw a window (destination in screen pixels), or null. Draws
-// of the view, copies from a screen-sized surface (the game's window restores) and draws inside the sidebar's column
-// refresh the window list but are not repeated: the game redraws its sidebar every frame, clipped around a popup
-// reaching into it, also inside the popup's rectangle beside its picture.
+// of the view and copies from a screen-sized surface (the game's window restores) refresh the window list but are not
+// repeated. Neither are draws inside the sidebar's column that reach beyond a window they cover: every frame the game
+// redraws its sidebar's frame and panels and then a popup reaching into it in small parts (picture, close button),
+// each inside the popup's rectangle.
+static bool reaches_beyond_a_window(const RECT& destination) {
+    for (std::size_t index = 0; index < coverage_window_count; ++index) {
+        const RECT& window = coverage_windows[index];
+        RECT part = destination;
+        if (intersect_with(part, window) && !EqualRect(&part, &destination)) return true;
+    }
+    return false;
+}
+
 static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     if (!screen || !is_screen_texture(render_destination)) return nullptr;
     bool refresh = !coverage_windows_current;
@@ -1616,9 +1626,12 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     }
     if (refresh) refresh_coverage_windows();
     if (!coverage_window_count || view_destination) return nullptr;
-    const auto render = surface_renderer.screen_size();
-    if (destination.left >= static_cast<float>(render.width - sgl::sidebar_width)) return nullptr;
     const auto source = textures.find(render_source);
+    const auto render = surface_renderer.screen_size();
+    const RECT pixels{static_cast<LONG>(std::floor(destination.left)), static_cast<LONG>(std::floor(destination.top)),
+        static_cast<LONG>(std::ceil(destination.right)), static_cast<LONG>(std::ceil(destination.bottom))};
+    if (pixels.left >= static_cast<LONG>(render.width - sgl::sidebar_width) && reaches_beyond_a_window(pixels))
+        return nullptr;
     if (source != textures.end() && source->second->image.width == render.width &&
         source->second->image.height == render.height) return nullptr;
     return coverage_texture();
