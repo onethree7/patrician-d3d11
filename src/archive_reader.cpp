@@ -52,10 +52,10 @@ HRESULT ArchiveReader::read(void* container, const char* name, std::vector<std::
     void* handle = map_(container, name, &data, &size);
     if (!handle) {
         void* file = open_(container, name);
-        if (!file) {
-            report_read_failure("open", container, name, 0);
-            return E_FAIL;
-        }
+        // Not in the archive. The game probes for optional resources this way (the city asks for a fog map of every
+        // sprite and draws without one when none exists, ~930 lookups per city load), so a miss is not logged; the
+        // texture load reports a resource that was found but could not be read or decoded.
+        if (!file) return E_FAIL;
         const int length = length_(file);
         HRESULT status = E_FAIL;
         std::vector<std::uint8_t> bytes;
