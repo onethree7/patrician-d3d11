@@ -14,6 +14,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 void report_nis_fallback(const char* stage, HRESULT hr) noexcept {
+    // DIAG(fallback)
     sgl::log_line("NVIDIA Image Scaling %s failed (0x%08lX); using PresentSharp", stage, static_cast<unsigned long>(hr));
 }
 
@@ -202,6 +203,7 @@ HRESULT Presentation::initialize_configured(ID3D11Device* device, HWND window, c
         max_fps_ = config.max_fps;
         vsync_ = config.vsync;
         set_show_fps(config.show_fps);
+        // DIAG(info)
         log_line("display settings: %ux%u %s, ui_scale %u/%u, upscaler %s, vsync %d, max_fps %s, show_fps %u",
             config.size.width, config.size.height, config.mode == DisplayMode::Windowed ? "windowed" : "borderless",
             config.ui_scale, ui_scale_unit, upscaler_ == Upscaler::Nis ? "nis" : "present_sharp",

@@ -21,6 +21,7 @@ HRESULT NisScaler::initialize(ID3D11Device* device, unsigned sharpness) noexcept
     HRESULT hr = D3DCompile(nis_shader, sizeof(nis_shader) - 1, nullptr, defines, nullptr,
         "main", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &diagnostics);
     if (FAILED(hr)) {
+        // DIAG(fallback)
         log_line("NIS shader compilation failed: %s",
             diagnostics ? static_cast<const char*>(diagnostics->GetBufferPointer()) : "(no compiler output)");
         return hr;

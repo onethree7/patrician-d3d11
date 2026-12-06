@@ -106,35 +106,7 @@ std::uint64_t clip_state_version = 0;
 // Changes whenever the active clipper or its rectangles change; keys the cached clipper bounds.
 std::uint64_t clipper_version = 0;
 
-// A failed sgl_InitHardware or sgl_InitScreen makes the game show its own "graphics resolution (800x600x16) could
-// not be initialized" message, which names neither the cause nor the renderer. Log the cause and show it once
-// per process, before the game's message. The message box is shown by the export after it released the textures
-// lock, because the box pumps window messages. Test hosts have a standard error handle and get the log only.
-std::string startup_failure;
-bool startup_failure_shown = false;
-
-void report_startup_failure(const char* stage, const char* detail) noexcept {
-    if (!detail || !*detail) detail = "(no detail)";
-    sgl::log_line("startup failed: %s: %s", stage, detail);
-    if (!startup_failure.empty()) return;
-    try { startup_failure = std::string(stage) + ":\n" + detail; }
-    catch (...) { }
-}
-
-void show_startup_failure() noexcept {
-    if (startup_failure.empty() || startup_failure_shown) return;
-    startup_failure_shown = true;
-    const HANDLE error = GetStdHandle(STD_ERROR_HANDLE);
-    if (error != nullptr && error != INVALID_HANDLE_VALUE) return;
-    try {
-        sgl::show_error(("The Patrician III renderer could not start.\n\n" + startup_failure +
-            "\n\nIf the game then reports that a graphics resolution could not be initialized, that message "
-            "follows from this one.").c_str());
-    } catch (...) {
-        sgl::show_error("The Patrician III renderer could not start.");
-    }
-}
-
+// DIAG(startup): HRESULT formatting for startup failure details.
 std::string hresult_text(HRESULT hr) {
     char text[32];
     std::snprintf(text, sizeof(text), "0x%08lX", static_cast<unsigned long>(hr));
@@ -450,6 +422,7 @@ extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t f
                 (flags & 0x00010040u) != 0 ? "decode" : "inspect", name,
                 static_cast<unsigned long>(flags), texture->encoded.size(), decoder.last_layout()[0],
                 decoder.last_layout()[1], decoder.last_layout()[2], static_cast<unsigned long>(result));
+            // DIAG(fallback)
             sgl::log_line("%s", message);
             if (result == E_NOTIMPL) sgl::unimplemented(message);
             return nullptr;
@@ -1102,14 +1075,16 @@ static HMODULE load_game_library(const wchar_t* name) {
     const HMODULE loaded = GetModuleHandleW(name);
     const DWORD length = GetModuleFileNameW(loaded, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length == path.size()) {
-        report_startup_failure("locating game executable", "GetModuleFileNameW failed or truncated the path");
+        // DIAG(startup)
+        sgl::report_startup_failure("locating game executable", "GetModuleFileNameW failed or truncated the path");
         return nullptr;
     }
     const auto full_path = loaded ? std::filesystem::path(path.data()) : std::filesystem::path(path.data()).parent_path() / name;
     const HMODULE library = LoadLibraryExW(full_path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!library) {
         const DWORD code = GetLastError();
-        report_startup_failure("loading game library", (full_path.u8string() + ": " +
+        // DIAG(startup)
+        sgl::report_startup_failure("loading game library", (full_path.u8string() + ": " +
             std::system_category().message(static_cast<int>(code)) + " (error " + std::to_string(code) + ")").c_str());
     }
     return library;
@@ -1187,6 +1162,7 @@ static void patch_city_bottom_band() noexcept {
     attempted = true;
     for (const Site& site : sites) {
         if (std::memcmp(reinterpret_cast<const void*>(site.address), site.original, site.size) != 0) {
+            // DIAG(fallback)
             sgl::log_line("City Map bottom band patch skipped: code at 0x%06zx does not match the verified executable",
                 static_cast<std::size_t>(site.address));
             return;
@@ -1214,11 +1190,13 @@ static int init_hardware() {
         catch (...) { FreeLibrary(aim); throw; }
         if (!archive) { FreeLibrary(aim); return 0; }
         const auto fail = [&](const char* stage, const std::string& detail) {
-            report_startup_failure(stage, detail.c_str());
+            // DIAG(startup)
+            sgl::report_startup_failure(stage, detail.c_str());
             FreeLibrary(archive);
             FreeLibrary(aim);
             return 0;
         };
+        // DIAG(startup): each hardware step reports its own failure.
         const auto aim_vendor = reinterpret_cast<int (__cdecl*)(int, int)>(GetProcAddress(aim, "?AIM_SETVENDOR@@YAHHH@Z"));
         const auto archive_vendor = reinterpret_cast<int (__cdecl*)(int, int)>(GetProcAddress(archive, "arc_SetVendor"));
         if (!aim_vendor) return fail("checking AIM.dll", "export AIM_SETVENDOR is missing; AIM.dll is not the game's original");
@@ -1236,17 +1214,19 @@ static int init_hardware() {
         hardware_initialized = true;
         return 1;
     } catch (const std::bad_alloc&) {
-        report_startup_failure("initializing renderer hardware", "out of memory");
+        // DIAG(startup)
+        sgl::report_startup_failure("initializing renderer hardware", "out of memory");
         return 0;
     } catch (const std::filesystem::filesystem_error& error) {
-        report_startup_failure("initializing renderer hardware", error.what());
+        // DIAG(startup)
+        sgl::report_startup_failure("initializing renderer hardware", error.what());
         return 0;
     }
 }
 
 extern "C" int __cdecl sgl_InitHardware() {
     const int result = init_hardware();
-    if (!result) show_startup_failure();
+    sgl::show_startup_notices(); // DIAG(startup): after the textures lock is released
     return result;
 }
 
@@ -1262,7 +1242,8 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
             static_cast<void*>(window), window && IsWindow(window) ? 1 : 0, fullscreen,
             settings ? static_cast<unsigned long>(settings[0]) : 0ul,
             settings ? static_cast<unsigned long>(settings[1]) : 0ul);
-        report_startup_failure("invalid SGL screen arguments", detail);
+        // DIAG(startup)
+        sgl::report_startup_failure("invalid SGL screen arguments", detail);
         return nullptr;
     }
     std::lock_guard<TexturesMutex> lock(textures_mutex);
@@ -1275,14 +1256,16 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
         std::array<wchar_t, 32768> path{};
         const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
         if (!length || length == path.size()) {
-            report_startup_failure("locating game executable", "GetModuleFileNameW failed or truncated the path");
+            // DIAG(startup)
+            sgl::report_startup_failure("locating game executable", "GetModuleFileNameW failed or truncated the path");
             return nullptr;
         }
         std::string error;
         const auto config_path = std::filesystem::path(path.data()).parent_path() / L"high_res.ini";
         const HRESULT hr = surface_renderer.open_screen(window, config_path, error);
         if (FAILED(hr)) {
-            report_startup_failure("opening the display", (error + " [" + hresult_text(hr) + "]\nSettings file: " +
+            // DIAG(startup)
+            sgl::report_startup_failure("opening the display", (error + " [" + hresult_text(hr) + "]\nSettings file: " +
                 config_path.u8string()).c_str());
             return nullptr;
         }
@@ -1291,7 +1274,8 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
         auto offscreen = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
         auto display = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
         if (!offscreen || !display) {
-            report_startup_failure("allocating screen buffers", "could not create both render-size buffers");
+            // DIAG(startup)
+            sgl::report_startup_failure("allocating screen buffers", "could not create both render-size buffers");
             surface_renderer.close_screen();
             return nullptr;
         }
@@ -1314,38 +1298,45 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
             char message[128];
             std::snprintf(message, sizeof(message), "Cannot install SGL mouse coordinate transform: error=%lu",
                 static_cast<unsigned long>(GetLastError()));
-            report_startup_failure("installing mouse transform", message);
+            // DIAG(startup)
+            sgl::report_startup_failure("installing mouse transform", message);
             destroy_screen();
             view_state.logical_width = previous_logical_width;
             view_state.logical_height = previous_logical_height;
             return nullptr;
         }
         if (!sgl::install_game_resolution(size, error)) {
-            report_startup_failure("installing game resolution", error.c_str());
+            // DIAG(startup)
+            sgl::report_startup_failure("installing game resolution", error.c_str());
             destroy_screen();
             view_state.logical_width = previous_logical_width;
             view_state.logical_height = previous_logical_height;
             return nullptr;
         }
         if (!sgl::set_game_frame_limit(surface_renderer.max_fps()))
+            // DIAG(fallback)
             sgl::log_line("frame limit not applied: the game's frame limiter does not match the verified executable");
         water_effect::install();
         // Not fatal: without it the window still works, but the game can move it, keep it topmost and hold capture.
         if (!sgl::install_game_window_binding(window,
                 surface_renderer.display_mode() == sgl::DisplayMode::Borderless))
+            // DIAG(fallback)
             sgl::log_line("cannot bind the game's window placement, capture and cursor calls");
         const auto output = surface_renderer.output_size();
+        // DIAG(info)
         sgl::log_line("screen ready: game %ux%u, output %ux%u, %s, game logical %dx%d",
             size.width, size.height, output.width, output.height,
             surface_renderer.display_mode() == sgl::DisplayMode::Borderless ? "borderless" : "windowed",
             logical_width, logical_height);
         return screen.get();
     } catch (const std::bad_alloc&) {
-        report_startup_failure("initializing SGL screen", "memory allocation failed");
+        // DIAG(startup)
+        sgl::report_startup_failure("initializing SGL screen", "memory allocation failed");
         surface_renderer.close_screen();
         return nullptr;
     } catch (const std::filesystem::filesystem_error& exception) {
-        report_startup_failure("initializing SGL screen", exception.what());
+        // DIAG(startup)
+        sgl::report_startup_failure("initializing SGL screen", exception.what());
         surface_renderer.close_screen();
         return nullptr;
     }
@@ -1353,7 +1344,7 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
 
 extern "C" void* __cdecl sgl_InitScreen(HWND window, int fullscreen, const char*, const std::uint32_t* settings) {
     void* const result = init_screen(window, fullscreen, settings);
-    if (!result) show_startup_failure();
+    sgl::show_startup_notices(); // DIAG(startup): after the textures lock is released
     return result;
 }
 

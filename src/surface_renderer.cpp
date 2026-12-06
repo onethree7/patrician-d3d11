@@ -62,6 +62,7 @@ HRESULT SurfaceRenderer::initialize() noexcept {
     HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
     if (FAILED(result)) {
+        // DIAG(startup): detail for the failure that sgl_InitHardware reports
         log_line("D3D11CreateDevice (hardware) failed: 0x%08lX", static_cast<unsigned long>(result));
         return result;
     }
@@ -72,11 +73,13 @@ HRESULT SurfaceRenderer::initialize() noexcept {
         SUCCEEDED(adapter->GetDesc(&adapter_desc))) {
         char name[256] = {};
         WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, name, sizeof(name), nullptr, nullptr);
+        // DIAG(info)
         log_line("D3D11 device: %s (vendor 0x%04X, device 0x%04X), feature level 0x%X", name,
             adapter_desc.VendorId, adapter_desc.DeviceId, static_cast<unsigned>(device->GetFeatureLevel()));
     }
     result = compositor_.initialize(device.Get());
     if (FAILED(result)) {
+        // DIAG(startup): detail for the failure that sgl_InitHardware reports
         log_line("compositor initialization failed: 0x%08lX", static_cast<unsigned long>(result));
         return result;
     }

@@ -86,6 +86,7 @@ string(HEX "${nis_source}" nis_hex)
 string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," nis_bytes "${nis_hex}")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nis_shader.hpp" "static constexpr unsigned char nis_shader[] = {${nis_bytes}0};\n")
 
+# Log file, startup notices and fatal-stop box; call sites are tagged DIAG(...) (see src/diagnostics.hpp).
 add_library(sgl_diagnostics STATIC src/diagnostics.cpp)
 target_compile_features(sgl_diagnostics PUBLIC cxx_std_17)
 target_compile_definitions(sgl_diagnostics PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

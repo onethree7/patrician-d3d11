@@ -268,6 +268,7 @@ void __fastcall apply_options_resolution(void* options, void*) noexcept {
         std::string error;
         switch (sgl::apply_options_display_resolution(error)) {
         case sgl::DisplayApplyResult::Failed:
+            // DIAG(fallback)
             sgl::log_line("resolution change failed: %s", error.c_str());
             discard_options_resolution();
             MessageBoxA(GetForegroundWindow(), error.empty() ?
@@ -275,6 +276,7 @@ void __fastcall apply_options_resolution(void* options, void*) noexcept {
                 "Patrician III", MB_OK | MB_ICONWARNING);
             break;
         case sgl::DisplayApplyResult::AppliedNotSaved:
+            // DIAG(fallback)
             sgl::log_line("resolution changed but not saved: %s", error.c_str());
             MessageBoxA(GetForegroundWindow(), error.empty() ?
                 "The resolution changed for this session, but high_res.ini could not be saved." : error.c_str(),
@@ -284,6 +286,7 @@ void __fastcall apply_options_resolution(void* options, void*) noexcept {
             break;
         }
     } catch (...) {
+        // DIAG(fallback)
         sgl::log_line("resolution change failed with an exception");
         discard_options_resolution();
         MessageBoxA(GetForegroundWindow(),
@@ -706,7 +709,13 @@ int __cdecl decode_accelerated_map(void* image, const char* path, std::uint8_t* 
         return original(image, path, data, size);
 
     const auto& replacement = accelerated_map_assets[index];
-    if (replacement.empty() || replacement.size() > LONG_MAX) return 0;
+    if (replacement.empty()) {
+        // This size has no map asset: decode the game's own map, as without the hook, and lay it out at its size.
+        const int result = original(image, path, data, size);
+        if (result) sgl::set_fast_forward_map_source_size({1280, 1024});
+        return result;
+    }
+    if (replacement.size() > LONG_MAX) return 0;
     const int result = original(image, path, const_cast<std::uint8_t*>(replacement.data()),
         static_cast<long>(replacement.size()));
     if (result) sgl::set_fast_forward_map_source_size(game_size(index));
@@ -769,21 +778,48 @@ bool resample_map_asset(const std::vector<std::uint8_t>& source, sgl::DisplaySiz
 
 // One map per supported display size, at its game size. A game size of a ui scale has no file of its own; it gets
 // the 2560x1440 map resampled, so the game's map layout and the renderer's map texture use the same image.
+// Each size stands alone: a size without a valid map keeps the game's own 1280x1024 map (decode_accelerated_map
+// and sgl::fast_forward_map_asset fall back for an empty slot). Fails only when no size has a map.
 bool load_accelerated_map_assets(const std::filesystem::path& executable, std::string& error) {
     const auto directory = executable.parent_path() / L"renderer-assets" / L"fast-forward-map";
     std::vector<std::uint8_t> largest;
     const auto largest_path = directory / L"Vollansichtskarte2560.bmp";
+    std::string missing;
+    bool any = false;
     for (std::size_t index = 1; index < supported_sizes.size(); ++index) {
         const auto size = game_size(index);
         const auto path = directory / (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
-        if (read_map_asset(path, size, accelerated_map_assets[index])) continue;
-        if (!(size.width < supported_sizes[index].width &&
-                (!largest.empty() || read_map_asset(largest_path, {2560, 1440}, largest)) &&
-                resample_map_asset(largest, size, accelerated_map_assets[index]))) {
-            error = "Fast-forward map asset is missing or invalid: " + path.string();
-            accelerated_map_assets = {};
-            return false;
+        if (read_map_asset(path, size, accelerated_map_assets[index])) {
+            // DIAG(info)
+            sgl::log_line("fast-forward map %ux%u: %s (%zu bytes)", size.width, size.height,
+                path.u8string().c_str(), accelerated_map_assets[index].size());
+            any = true;
+            continue;
         }
+        if (size.width < supported_sizes[index].width &&
+                (!largest.empty() || read_map_asset(largest_path, {2560, 1440}, largest)) &&
+                resample_map_asset(largest, size, accelerated_map_assets[index])) {
+            // DIAG(info)
+            sgl::log_line("fast-forward map %ux%u: resampled from %s", size.width, size.height,
+                largest_path.u8string().c_str());
+            any = true;
+            continue;
+        }
+        accelerated_map_assets[index].clear();
+        // DIAG(fallback)
+        sgl::log_line("fast-forward map %ux%u: %s is missing or invalid; this size uses the game's 1280x1024 map",
+            size.width, size.height, path.u8string().c_str());
+        missing += "\n" + path.u8string();
+    }
+    if (!any) {
+        error = "No fast-forward map in " + directory.u8string() + " is present and valid:" + missing;
+        accelerated_map_assets = {};
+        return false;
+    }
+    if (!missing.empty()) {
+        // DIAG(startup)
+        sgl::report_startup_warning("loading renderer assets", ("These fast-forward maps are missing or invalid; "
+            "their resolutions show the game's original 1280x1024 map. Extract the release ZIP again." + missing).c_str());
     }
     return true;
 }
@@ -969,7 +1005,9 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
             error = "Fast-forward map hook could not be installed or safely restored: " + accelerated_map_error;
             return false;
         }
-        sgl::log_line("fast-forward map override unavailable: %s", accelerated_map_error.c_str());
+        // DIAG(startup)
+        sgl::report_startup_warning("installing the fast-forward map", (accelerated_map_error +
+            "\nEvery resolution shows the game's original 1280x1024 map.").c_str());
     }
     std::int32_t fast_forward_layout_displacement = 0;
     std::memcpy(&fast_forward_layout_displacement, base + 0x12c6, sizeof(fast_forward_layout_displacement));

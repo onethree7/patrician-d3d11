@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
+
+// ---- Log file ----------------------------------------------------------------------------------------------------
 
 namespace {
 constexpr wchar_t log_name[] = L"patrician-d3d11.log";
@@ -134,10 +137,22 @@ void sgl::log_line(const char* format, ...) noexcept {
     ReleaseSRWLockExclusive(&lock);
 }
 
-void sgl::show_error(const char* text) noexcept {
-    constexpr UINT style = MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_TOPMOST;
+std::string sgl::log_path() {
+    char copy[1024];
+    AcquireSRWLockExclusive(&lock);
+    std::snprintf(copy, sizeof(copy), "%s", file != INVALID_HANDLE_VALUE ? to_utf8(file_path.data()) : "");
+    ReleaseSRWLockExclusive(&lock);
+    return copy;
+}
+
+// ---- Message boxes -----------------------------------------------------------------------------------------------
+
+namespace {
+// Text and the log path in a task-modal box. UTF-8 is converted so that non-ASCII game paths display correctly.
+void message_box(const char* text, UINT icon) noexcept {
+    const UINT style = MB_OK | icon | MB_TASKMODAL | MB_TOPMOST;
     try {
-        const std::string log = log_path();
+        const std::string log = sgl::log_path();
         const std::string message = std::string(text) + "\n\nLog file: " +
             (log.empty() ? std::string("(could not be created)") : log);
         std::wstring wide(message.size() + 1, L'\0');
@@ -152,10 +167,66 @@ void sgl::show_error(const char* text) noexcept {
     MessageBoxA(nullptr, text, "Patrician III renderer", style);
 }
 
-std::string sgl::log_path() {
-    char copy[1024];
-    AcquireSRWLockExclusive(&lock);
-    std::snprintf(copy, sizeof(copy), "%s", file != INVALID_HANDLE_VALUE ? to_utf8(file_path.data()) : "");
-    ReleaseSRWLockExclusive(&lock);
-    return copy;
+bool has_standard_error() noexcept {
+    const HANDLE error = GetStdHandle(STD_ERROR_HANDLE);
+    return error != nullptr && error != INVALID_HANDLE_VALUE;
+}
+}
+
+void sgl::show_error(const char* text) noexcept {
+    message_box(text, MB_ICONERROR);
+}
+
+// ---- Startup notices ---------------------------------------------------------------------------------------------
+
+namespace {
+struct StartupNotice {
+    std::string text;
+    bool shown = false;
+};
+// Game thread only: sgl_InitHardware and sgl_InitScreen run there.
+StartupNotice startup_failure;
+StartupNotice startup_warning;
+
+void keep_notice(StartupNotice& notice, const char* stage, const char* detail) noexcept {
+    if (!notice.text.empty() || notice.shown) return;
+    try { notice.text = std::string(stage) + ":\n" + detail; }
+    catch (...) { }
+}
+
+void show_notice(StartupNotice& notice, const char* heading, const char* footer, UINT icon) noexcept {
+    if (notice.text.empty() || notice.shown) return;
+    notice.shown = true;
+    try {
+        message_box((std::string(heading) + "\n\n" + notice.text + "\n\n" + footer).c_str(), icon);
+    } catch (...) {
+        message_box(heading, icon);
+    }
+}
+}
+
+void sgl::report_startup_failure(const char* stage, const char* detail) noexcept {
+    if (!detail || !*detail) detail = "(no detail)";
+    log_line("startup failed: %s: %s", stage, detail);
+    keep_notice(startup_failure, stage, detail);
+}
+
+void sgl::report_startup_warning(const char* stage, const char* detail) noexcept {
+    if (!detail || !*detail) detail = "(no detail)";
+    log_line("startup warning: %s: %s", stage, detail);
+    keep_notice(startup_warning, stage, detail);
+}
+
+void sgl::show_startup_notices() noexcept {
+    if (has_standard_error()) return;
+    if (!startup_failure.text.empty()) {
+        // The game follows a failed export with its own "graphics resolution (800x600x16) could not be initialized"
+        // message, which names neither the renderer nor the cause.
+        show_notice(startup_failure, "The Patrician III renderer could not start.",
+            "If the game then reports that a graphics resolution could not be initialized, that message follows "
+            "from this one.", MB_ICONERROR);
+        return;
+    }
+    show_notice(startup_warning, "The Patrician III renderer started with a problem.",
+        "The game continues without the affected feature.", MB_ICONWARNING);
 }
