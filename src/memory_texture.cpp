@@ -1466,7 +1466,9 @@ extern "C" void __cdecl sgl_ShotDown() {
 // Every frame the game redraws the view (its handle -4) and then restores the windows over it in 32-pixel tiles from a
 // screen-sized copy of the screen, which holds the view as it was under the window's transparent parts. Neither is the
 // window drawing itself, so neither is repeated on the coverage: the view's clipper reaches into window rectangles, and
-// the restored tiles are opaque even where the window is not.
+// the restored tiles are opaque even where the window is not. The sea map is drawn straight to the screen instead: one
+// draw over the whole view area, then waves, ships and markers, all through the same clipper, which reaches into the
+// transparent edges of a window. Draws through that frame's view clipper are view draws too.
 enum class Coverage : std::uint8_t { Pending, Covered, Unknown };
 static void* window_coverage = nullptr;
 static void* window_shape = nullptr;
@@ -1474,6 +1476,8 @@ static std::array<RECT, sgl::max_present_windows> coverage_windows{};
 static std::array<Coverage, sgl::max_present_windows> coverage_states{};
 static std::array<bool, sgl::max_present_windows> coverage_shape_stale{};
 static bool view_destination = false;
+// The clipper of this frame's draw over the whole view area (the sea map), or null.
+static const Clipper* view_redraw_clipper = nullptr;
 constexpr LONG shape_edge_band = 24;
 constexpr std::uint8_t opaque_alpha = 230;
 static std::size_t coverage_window_count = 0;
@@ -1634,6 +1638,14 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
         return nullptr;
     if (source != textures.end() && source->second->image.width == render.width &&
         source->second->image.height == render.height) return nullptr;
+    const bool clipped = clipping_mode == 2 || clipping_mode == 3;
+    if (clipped && pixels.left <= 0 && pixels.top <= static_cast<LONG>(sgl::top_bar_height) &&
+        pixels.right >= static_cast<LONG>(render.width - sgl::sidebar_width) &&
+        pixels.bottom >= static_cast<LONG>(render.height)) {
+        view_redraw_clipper = active_clipper;
+        return nullptr;
+    }
+    if (clipped && active_clipper && active_clipper == view_redraw_clipper) return nullptr;
     return coverage_texture();
 }
 
@@ -1795,8 +1807,9 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
             coverage.windows[coverage.count++] = coverage_windows[index];
         }
     }
-    // The next frame looks up its windows again at its first screen draw.
+    // The next frame looks up its windows again at its first screen draw, and finds its own view redraw.
     coverage_windows_current = false;
+    view_redraw_clipper = nullptr;
     sgl::PresentLayout layout;
     if (cursor && cursor_over_output(frame, layout)) {
         if (!present_with_cursor(lock, frame, layout, *cursor, coverage)) sgl::unimplemented("sgl_SwapBuffer D3D11");
