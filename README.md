@@ -50,9 +50,7 @@ If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game
 
 You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
 
-With `ui_scale` above 1, the city and sea views stay at native size, while the sidebar, the top bar and the game windows (building pictures, notifications, letters) are enlarged by 1.25, 1.5, 1.75 or 2 times; at 2560x1440 with `ui_scale=2` they are about as large as at 1280x720. Where a window has transparent or ragged edges, the live view shows through at native size. A scale needs a display at least 300 pixels tall per step of 1 (1.5 from 900, 2 from 1200), so 1600x900 allows up to 1.5, 1920x1080 up to 1.75 and 2560x1440 all steps; a larger value than the display allows, and any value at 1280x1024, keeps the normal interface. Tooltips and ticker texts stay at native size. The default `ui_scale=1` keeps the normal interface. [More screenshots](docs/images/ui-scale/README.md)
-
-![Lübeck shipyard with ui_scale=2](docs/images/ui-scale/02-luebeck-shipyard.jpg)
+With `ui_scale` above 1, the city and sea views stay at native size, while the sidebar, the top bar and the game windows (building pictures, notifications, letters) are enlarged by 1.25, 1.5, 1.75 or 2 times; at 2560x1440 with `ui_scale=2` they are about as large as at 1280x720. Where a window has transparent or ragged edges, the live view shows through at native size. A scale needs a display at least 300 pixels tall per step of 1 (1.5 from 900, 2 from 1200), so 1600x900 allows up to 1.5, 1920x1080 up to 1.75 and 2560x1440 all steps; a larger value than the display allows, and any value at 1280x1024, keeps the normal interface. Tooltips and ticker texts stay at native size. The default `ui_scale=1` keeps the normal interface.
 
 ## Update or uninstall
 
