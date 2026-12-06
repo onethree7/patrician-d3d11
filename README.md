@@ -2,7 +2,7 @@
 
 Play in widescreen up to **2560×1440** on Windows. For the GOG and Steam editions of *Patrician III*.
 
-**[Download the beta](https://github.com/onethree7/patrizier3_d3d11/releases)** · [Install](#install) · [Settings](#settings) · [Update or uninstall](#update-or-uninstall) · [Help](#help)
+**[Download the beta](https://github.com/onethree7/patrician-d3d11/releases)** · [Install](#install) · [Settings](#settings) · [Update or uninstall](#update-or-uninstall) · [Help](#help)
 
 ![Gdańsk in Patrician III at 2560×1440](docs/images/gdansk-2560x1440.jpg)
 
@@ -10,7 +10,7 @@ Play in widescreen up to **2560×1440** on Windows. For the GOG and Steam editio
 
 ## Install
 
-1. **Download the ZIP.** On the [Releases page](https://github.com/onethree7/patrizier3_d3d11/releases), choose `Patrician3-D3D11.zip` under **Assets**.
+1. **Download the ZIP.** On the [Releases page](https://github.com/onethree7/patrician-d3d11/releases), choose `Patrician3-D3D11.zip` under **Assets**.
 
 2. **Back up the original.** Open the folder containing `Patrician3.exe` and copy `ddraw_Dll.dll` somewhere safe.
 
@@ -44,13 +44,28 @@ For window and frame-rate settings, open `high_res.ini` in the game folder with 
 | Use NVIDIA Image Scaling when the game image is enlarged (default) | `upscaler=nis` |
 | Set NIS sharpness, from 0 to 100 (default 5) | `nis_sharpness=5` |
 | Use the previous presentation filter | `upscaler=present_sharp` |
-| Show the sidebar, top bar and game windows larger: 1.25, 1.5, 1.75 or 2 times | `ui_scale=1.5` |
+| Show the sidebar, top bar and game windows larger ([details](#interface-scaling)) | `ui_scale=1.5` |
 
 If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game image when it is enlarged by up to 2×, for example when running the game at 1920×1080 on a 2560×1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2× enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
 
 You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
 
-With `ui_scale` above 1, the city and sea views stay at native size, while the sidebar, the top bar and the game windows (building pictures, notifications, letters) are enlarged by 1.25, 1.5, 1.75 or 2 times; at 2560x1440 with `ui_scale=2` they are about as large as at 1280x720. A scale needs a display at least 300 pixels tall per step of 1 (1.5 from 900, 2 from 1200), so 1600x900 allows up to 1.5, 1920x1080 up to 1.75 and 2560x1440 all steps; a larger value than the display allows, and any value at 1280x1024, keeps the normal interface. Tooltips and ticker texts stay at native size. The default `ui_scale=1` keeps the normal interface.
+### Interface scaling
+
+With `ui_scale` above 1, the sidebar, the top bar and the game windows (building pictures, letters, notifications) are enlarged, while the city and sea views stay at native resolution. Tooltips and ticker texts stay at native size.
+
+| Game resolution | `ui_scale` values | Interface at the largest value looks like |
+|---|---|---|
+| 1280×1024 | 1 only | – |
+| 1600×900 | 1, 1.25, 1.5 | 1067×600 |
+| 1920×1080 | 1, 1.25, 1.5, 1.75 | 1097×617 |
+| 2560×1440 | 1, 1.25, 1.5, 1.75, 2 | 1280×720 |
+
+A value the resolution does not support keeps the normal interface, as does the default `ui_scale=1`.
+
+| [![Aalborg at 2560×1440 with ui_scale=1.5](docs/images/ui-scale/01-aalborg-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/01-aalborg-ui-scale-1.5.jpg) | [![Sea battle at 2560×1440 with ui_scale=1.75](docs/images/ui-scale/02-sea-battle-ui-scale-1.75-thumb.jpg)](docs/images/ui-scale/02-sea-battle-ui-scale-1.75.jpg) | [![Rostock shipyard at 1920×1080 with ui_scale=1.5](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5.jpg) |
+|:---:|:---:|:---:|
+| Aalborg, 2560×1440, `ui_scale=1.5` | Sea battle, 2560×1440, `ui_scale=1.75` | Rostock shipyard, 1920×1080, `ui_scale=1.5` |
 
 ## Update or uninstall
 
@@ -77,7 +92,7 @@ Move the modloader’s `high_res.dll` out of `mods` before starting the game. Th
 
 **The game crashed or something looks wrong. How do I report it?**
 
-[Open an issue](https://github.com/onethree7/patrizier3_d3d11/issues) and start with what you were doing when it happened. If an error window appeared, include its title and exact message. For a drawing problem, a screenshot is especially helpful.
+[Open an issue](https://github.com/onethree7/patrician-d3d11/issues) and start with what you were doing when it happened. If an error window appeared, include its title and exact message. For a drawing problem, a screenshot is especially helpful.
 
 Attach `patrician-d3d11.log` from the game folder. The renderer writes it on every start and replaces it on the next one, so copy it before starting the game again. If the game folder is not writable, the log is in your `%TEMP%` folder instead; error windows show its exact path.
 
