@@ -71,7 +71,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
         unsigned line_number = 0;
         // A 0/1 setting given once.
         const auto read_flag = [&](std::string_view value, bool& present, bool& flag, const char* name) {
-            if (present) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+            if (present) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + name; return false; }
             present = true;
             if (value != "0" && value != "1") {
                 error = "high_res.ini line " + std::to_string(line_number) + ": " + name + " must be 0 or 1";
@@ -98,21 +98,21 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
             if (equal_ascii(key, "width")) { number = &selected.size.width; present = &has_width; }
             else if (equal_ascii(key, "height")) { number = &selected.size.height; present = &has_height; }
             else if (equal_ascii(key, "mode")) {
-                if (has_mode) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_mode) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_mode = true;
                 if (equal_ascii(value, "windowed")) selected.mode = DisplayMode::Windowed;
                 else if (equal_ascii(value, "borderless")) selected.mode = DisplayMode::Borderless;
                 else { error = "high_res.ini line " + std::to_string(line_number) + ": mode must be windowed or borderless"; return false; }
                 continue;
             } else if (equal_ascii(key, "upscaler")) {
-                if (has_upscaler) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_upscaler) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_upscaler = true;
                 if (equal_ascii(value, "present_sharp")) selected.upscaler = Upscaler::PresentSharp;
                 else if (equal_ascii(value, "nis")) selected.upscaler = Upscaler::Nis;
                 else { error = "high_res.ini line " + std::to_string(line_number) + ": upscaler must be present_sharp or nis"; return false; }
                 continue;
             } else if (equal_ascii(key, "nis_sharpness")) {
-                if (has_nis_sharpness) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_nis_sharpness) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_nis_sharpness = true;
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), selected.nis_sharpness);
                 if (value.empty() || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
@@ -122,7 +122,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 }
                 continue;
             } else if (equal_ascii(key, "ui_scale")) {
-                if (has_ui_scale) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_ui_scale) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_ui_scale = true;
                 static constexpr std::pair<std::string_view, unsigned> scales[] = {{"1", ui_scale_unit},
                     {"1.0", ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", ui_scale_max},
@@ -137,7 +137,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 selected.ui_scale = scale->second;
                 continue;
             } else if (equal_ascii(key, "show_fps")) {
-                if (has_show_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_show_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_show_fps = true;
                 if (value != "0" && value != "1" && value != "2") {
                     error = "high_res.ini line " + std::to_string(line_number) + ": show_fps must be 0, 1 or 2";
@@ -149,7 +149,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 if (!read_flag(value, has_vsync, selected.vsync, "vsync")) return false;
                 continue;
             } else if (equal_ascii(key, "max_fps")) {
-                if (has_max_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+                if (has_max_fps) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
                 has_max_fps = true;
                 unsigned fps = 0;
                 const auto parsed = std::from_chars(value.data(), value.data() + value.size(), fps);
@@ -160,16 +160,20 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 }
                 selected.max_fps = fps;
                 continue;
-            } else { error = "high_res.ini line " + std::to_string(line_number) + ": unknown display setting"; return false; }
-            if (*present) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting"; return false; }
+            } else {
+                error = "high_res.ini line " + std::to_string(line_number) + ": unknown display setting '" +
+                    std::string(key) + "'";
+                return false;
+            }
+            if (*present) { error = "high_res.ini line " + std::to_string(line_number) + ": duplicate setting " + std::string(key); return false; }
             *present = true;
             if (value.empty()) {
-                error = "high_res.ini line " + std::to_string(line_number) + ": expected a positive integer";
+                error = "high_res.ini line " + std::to_string(line_number) + ": " + std::string(key) + " must be a positive integer";
                 return false;
             }
             const auto parsed = std::from_chars(value.data(), value.data() + value.size(), *number);
             if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
-                error = "high_res.ini line " + std::to_string(line_number) + ": expected a positive integer";
+                error = "high_res.ini line " + std::to_string(line_number) + ": " + std::string(key) + " must be a positive integer";
                 return false;
             }
         }
@@ -177,7 +181,10 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
         if (!has_width || !has_height) { error = "high_res.ini requires [display] width and height"; return false; }
     }
     if (!is_supported_display_size(selected.size)) {
-        error = "Unsupported display resolution " + std::to_string(selected.size.width) + "x" + std::to_string(selected.size.height);
+        const auto size = std::to_string(selected.size.width) + "x" + std::to_string(selected.size.height);
+        error = (exists ? "high_res.ini sets the unsupported resolution " + size :
+            "high_res.ini is missing, and the monitor resolution " + size + " is not a supported game resolution") +
+            "; set [display] width and height to 1280x1024, 1600x900, 1920x1080 or 2560x1440";
         return false;
     }
     config = selected;

@@ -1,4 +1,5 @@
 #include "archive_reader.hpp"
+#include "diagnostics.hpp"
 
 #include <cstdio>
 #include <new>
@@ -9,11 +10,8 @@ namespace sgl {
 namespace {
 
 void report_read_failure(const char* stage, void* container, const char* name, long detail) noexcept {
-    char message[384];
-    std::snprintf(message, sizeof(message),
-        "SGL archive read failed: %s, resource=%s container=%p detail=%ld\n",
-        stage, name, container, detail);
-    OutputDebugStringA(message);
+    log_line("archive read failed: %s, resource=%s container=%p detail=%ld",
+        stage, name ? name : "(null)", container, detail);
 }
 
 }

@@ -1,4 +1,5 @@
 #include "nis_scaler.hpp"
+#include "diagnostics.hpp"
 
 #include <d3dcompiler.h>
 #define NIS_ALIGNED(x)
@@ -20,7 +21,8 @@ HRESULT NisScaler::initialize(ID3D11Device* device, unsigned sharpness) noexcept
     HRESULT hr = D3DCompile(nis_shader, sizeof(nis_shader) - 1, nullptr, defines, nullptr,
         "main", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &diagnostics);
     if (FAILED(hr)) {
-        if (diagnostics) OutputDebugStringA(static_cast<const char*>(diagnostics->GetBufferPointer()));
+        log_line("NIS shader compilation failed: %s",
+            diagnostics ? static_cast<const char*>(diagnostics->GetBufferPointer()) : "(no compiler output)");
         return hr;
     }
     ComPtr<ID3D11ComputeShader> shader;

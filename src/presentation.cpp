@@ -1,4 +1,5 @@
 #include "presentation.hpp"
+#include "diagnostics.hpp"
 #include "screen_transform.hpp"
 
 #include <algorithm>
@@ -13,11 +14,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 void report_nis_fallback(const char* stage, HRESULT hr) noexcept {
-    char message[160] = {};
-    std::snprintf(message, sizeof(message),
-        "NVIDIA Image Scaling %s failed (0x%08lX); using PresentSharp.\n",
-        stage, static_cast<unsigned long>(hr));
-    OutputDebugStringA(message);
+    sgl::log_line("NVIDIA Image Scaling %s failed (0x%08lX); using PresentSharp", stage, static_cast<unsigned long>(hr));
 }
 
 HRESULT size_window_to_monitor(HWND window, RECT& output_rect) noexcept {
@@ -205,11 +202,18 @@ HRESULT Presentation::initialize_configured(ID3D11Device* device, HWND window, c
         max_fps_ = config.max_fps;
         vsync_ = config.vsync;
         set_show_fps(config.show_fps);
+        log_line("display settings: %ux%u %s, ui_scale %u/%u, upscaler %s, vsync %d, max_fps %s, show_fps %u",
+            config.size.width, config.size.height, config.mode == DisplayMode::Windowed ? "windowed" : "borderless",
+            config.ui_scale, ui_scale_unit, upscaler_ == Upscaler::Nis ? "nis" : "present_sharp",
+            config.vsync ? 1 : 0, config.max_fps ? std::to_string(*config.max_fps).c_str() : "default",
+            config.show_fps);
     }
     if (FAILED(hr)) {
         error = hr == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) ?
-            "The selected windowed resolution does not fit within the monitor work area; choose a lower resolution or borderless mode." :
-            "Cannot initialize D3D11 presentation";
+            std::string("The selected windowed resolution does not fit within the monitor work area; choose a lower resolution or borderless mode.") :
+            "Cannot create the D3D11 swap chain for " + std::to_string(config.size.width) + "x" +
+            std::to_string(config.size.height) + (config.mode == DisplayMode::Windowed ? " windowed" : " borderless") +
+            " (game image " + std::to_string(game.width) + "x" + std::to_string(game.height) + ")";
     }
     return hr;
 }

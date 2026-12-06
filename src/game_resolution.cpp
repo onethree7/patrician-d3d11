@@ -1,4 +1,5 @@
 #include "game_resolution.hpp"
+#include "diagnostics.hpp"
 #include "unimplemented.hpp"
 
 #include <windows.h>
@@ -267,12 +268,14 @@ void __fastcall apply_options_resolution(void* options, void*) noexcept {
         std::string error;
         switch (sgl::apply_options_display_resolution(error)) {
         case sgl::DisplayApplyResult::Failed:
+            sgl::log_line("resolution change failed: %s", error.c_str());
             discard_options_resolution();
             MessageBoxA(GetForegroundWindow(), error.empty() ?
                 "The selected resolution could not be applied; the current size was kept." : error.c_str(),
                 "Patrician III", MB_OK | MB_ICONWARNING);
             break;
         case sgl::DisplayApplyResult::AppliedNotSaved:
+            sgl::log_line("resolution changed but not saved: %s", error.c_str());
             MessageBoxA(GetForegroundWindow(), error.empty() ?
                 "The resolution changed for this session, but high_res.ini could not be saved." : error.c_str(),
                 "Patrician III", MB_OK | MB_ICONWARNING);
@@ -281,6 +284,7 @@ void __fastcall apply_options_resolution(void* options, void*) noexcept {
             break;
         }
     } catch (...) {
+        sgl::log_line("resolution change failed with an exception");
         discard_options_resolution();
         MessageBoxA(GetForegroundWindow(),
             "The selected resolution could not be applied; the current size was kept.",
@@ -910,42 +914,50 @@ bool sgl::set_game_frame_limit(std::optional<unsigned> max_fps) noexcept {
 }
 
 bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
-    if (game) return game_width == size.width && game_height == size.height;
+    if (game) {
+        if (game_width == size.width && game_height == size.height) return true;
+        error = "Game resolution is already installed at " + std::to_string(game_width) + "x" +
+            std::to_string(game_height) + "; a second screen requested " + std::to_string(size.width) + "x" +
+            std::to_string(size.height);
+        return false;
+    }
     std::array<wchar_t, 32768> path{};
     const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
     if (!length || length == path.size()) { error = "Cannot identify the game executable"; return false; }
     const std::filesystem::path executable(path.data());
     auto* base = reinterpret_cast<std::uint8_t*>(GetModuleHandleW(nullptr));
-    if (!verified_executable(executable) || base != reinterpret_cast<void*>(0x400000)) {
+    const bool verified = verified_executable(executable);
+    if (!verified || base != reinterpret_cast<void*>(0x400000)) {
         // Offscreen SGL comparison programs do not contain the game's layout code.
         if (_wcsnicmp(executable.filename().c_str(), L"Patrician3", 10) != 0) return true;
-        error = "Game resolution requires the Patrician III build of the GOG or Steam release";
+        char where[32] = {};
+        std::snprintf(where, sizeof(where), "%p", static_cast<void*>(base));
+        error = executable.filename().u8string() + (verified ?
+            std::string(" is loaded at ") + where + " instead of 0x00400000" :
+            std::string(" is not the verified Patrician III 1.1 executable (link time and .rdata hash differ)")) +
+            ". The renderer supports the GOG and Steam releases, with or without the P3Modding modloader.";
         return false;
     }
+    // Usually another mod patched the same code, such as the modloader's high_res mod that this renderer replaces.
+    const auto changed_code = [&](const char* feature, std::uint32_t rva) {
+        char address[16] = {};
+        std::snprintf(address, sizeof(address), "0x%06lx", static_cast<unsigned long>(0x400000 + rva));
+        error = std::string(feature) + ": executable code at " + address + " does not match the verified original. "
+            "Another mod changed it; remove the modloader's high_res.dll and other display mods from the mods folder.";
+        return false;
+    };
     for (const auto& patch : patches) {
-        if (std::memcmp(base + patch.rva, patch.original, patch.length) != 0) {
-            // Usually another mod patched the same code, such as the p3-lib high_res mod this renderer replaces.
-            char address[16] = {};
-            std::snprintf(address, sizeof(address), "0x%06zx", static_cast<std::size_t>(0x400000 + patch.rva));
-            error = std::string("Game resolution: executable code at ") + address +
-                " does not match the verified profile (changed by another mod?)";
-            return false;
-        }
+        if (std::memcmp(base + patch.rva, patch.original, patch.length) != 0)
+            return changed_code("Game resolution", static_cast<std::uint32_t>(patch.rva));
     }
-    if (std::memcmp(base + 0x4b609, convoy_route_skip_bytes, sizeof(convoy_route_skip_bytes)) != 0) {
-        error = "Convoy route: executable code does not match the verified profile";
-        return false;
-    }
+    if (std::memcmp(base + 0x4b609, convoy_route_skip_bytes, sizeof(convoy_route_skip_bytes)) != 0)
+        return changed_code("Convoy route", 0x4b609);
     if (std::memcmp(base + accelerated_map_width_branch_rva,
-            accelerated_map_width_branch_original.data(), accelerated_map_width_branch_original.size()) != 0) {
-        error = "Fast-forward map: executable code does not match the verified GOG profile";
-        return false;
-    }
+            accelerated_map_width_branch_original.data(), accelerated_map_width_branch_original.size()) != 0)
+        return changed_code("Fast-forward map", accelerated_map_width_branch_rva);
     for (const auto& replacement : code_replacements) {
-        if (std::memcmp(base + replacement.rva, replacement.original.data(), replacement.length) != 0) {
-            error = "Building animation: executable code does not match the verified profile";
-            return false;
-        }
+        if (std::memcmp(base + replacement.rva, replacement.original.data(), replacement.length) != 0)
+            return changed_code("Building animation", static_cast<std::uint32_t>(replacement.rva));
     }
     std::string accelerated_map_error;
     const bool accelerated_map_available = install_aim_map_hook(executable, accelerated_map_error);
@@ -957,9 +969,7 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
             error = "Fast-forward map hook could not be installed or safely restored: " + accelerated_map_error;
             return false;
         }
-        OutputDebugStringA("Patrician III D3D11: fast-forward map override unavailable: ");
-        OutputDebugStringA(accelerated_map_error.c_str());
-        OutputDebugStringA("\n");
+        sgl::log_line("fast-forward map override unavailable: %s", accelerated_map_error.c_str());
     }
     std::int32_t fast_forward_layout_displacement = 0;
     std::memcpy(&fast_forward_layout_displacement, base + 0x12c6, sizeof(fast_forward_layout_displacement));
@@ -1151,11 +1161,22 @@ sgl::DisplaySize sgl::pending_game_resolution() noexcept {
     return supported_sizes[pending_resolution];
 }
 
+namespace {
+// The sidebar and top bar layouts assume the original art sizes; other sizes mean the game's art was replaced.
+[[noreturn]] void unexpected_chrome(const char* name, const sgl::DecodedImage& image, unsigned width, unsigned height) {
+    char message[384];
+    std::snprintf(message, sizeof(message),
+        "game resolution: %s is %ux%u, expected the original %ux%u. The game's art differs from the original "
+        "release; a translation or graphics patch may have replaced it.",
+        name, image.width, image.height, width, height);
+    sgl::unimplemented(message);
+}
+}
+
 void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize size) {
     if (!game || !name) return;
     if (_stricmp(name, "images/HauptscreenE1280.bmp") == 0) {
-        if (image.width != 284 || image.height != 424)
-            sgl::unimplemented("game resolution: unexpected original sidebar dimensions");
+        if (image.width != 284 || image.height != 424) unexpected_chrome(name, image, 284, 424);
         const auto height = size.width > 1280 ? size.height - 600 : 424u;
         if (!image.pixels.empty()) {
             const auto capacity = static_cast<std::uint64_t>(image.pitch) * 840u;
@@ -1180,8 +1201,7 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
         return;
     }
     if (_stricmp(name, "images/HauptscreenA1280.bmp") != 0) return;
-    if (image.width != 996 || image.height != 42)
-        sgl::unimplemented("game resolution: unexpected original top bar dimensions");
+    if (image.width != 996 || image.height != 42) unexpected_chrome(name, image, 996, 42);
     const auto width = size.width > 1280 ? size.width - 284 : 996u;
     const auto pixel_size = bytes_per_pixel(image.format);
     const auto pitch = (width * pixel_size + 3u) & ~3u;

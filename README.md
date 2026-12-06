@@ -81,6 +81,8 @@ Move the modloader’s `high_res.dll` out of `mods` before starting the game. Th
 
 [Open an issue](https://github.com/onethree7/patrizier3_d3d11/issues) and start with what you were doing when it happened. If an error window appeared, include its title and exact message. For a drawing problem, a screenshot is especially helpful.
 
+Attach `patrician-d3d11.log` from the game folder. The renderer writes it on every start and replaces it on the next one, so copy it before starting the game again. If the game folder is not writable, the log is in your `%TEMP%` folder instead; error windows show its exact path.
+
 Include your game edition, renderer version, graphics card, screen resolution, and `high_res.ini` if available. Mention whether you use the modloader. If the problem happens every time you load a particular save, attaching it makes the problem easier to reproduce.
 
 ## For developers

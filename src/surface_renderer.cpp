@@ -1,5 +1,7 @@
 #include "surface_renderer.hpp"
+#include "diagnostics.hpp"
 #include <algorithm>
+#include <dxgi.h>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -59,9 +61,25 @@ HRESULT SurfaceRenderer::initialize() noexcept {
     ComPtr<ID3D11DeviceContext> context;
     HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
-    if (FAILED(result)) return result;
+    if (FAILED(result)) {
+        log_line("D3D11CreateDevice (hardware) failed: 0x%08lX", static_cast<unsigned long>(result));
+        return result;
+    }
+    ComPtr<IDXGIDevice> dxgi_device;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC adapter_desc{};
+    if (SUCCEEDED(device.As(&dxgi_device)) && SUCCEEDED(dxgi_device->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetDesc(&adapter_desc))) {
+        char name[256] = {};
+        WideCharToMultiByte(CP_UTF8, 0, adapter_desc.Description, -1, name, sizeof(name), nullptr, nullptr);
+        log_line("D3D11 device: %s (vendor 0x%04X, device 0x%04X), feature level 0x%X", name,
+            adapter_desc.VendorId, adapter_desc.DeviceId, static_cast<unsigned>(device->GetFeatureLevel()));
+    }
     result = compositor_.initialize(device.Get());
-    if (FAILED(result)) return result;
+    if (FAILED(result)) {
+        log_line("compositor initialization failed: 0x%08lX", static_cast<unsigned long>(result));
+        return result;
+    }
     device_ = device;
     context_ = context;
     return S_OK;
