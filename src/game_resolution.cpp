@@ -806,10 +806,12 @@ bool load_accelerated_map_assets(const std::filesystem::path& executable, std::s
             continue;
         }
         accelerated_map_assets[index].clear();
+        // A ui-scaled size has no file of its own; the 2560 map it is resampled from is what is missing.
+        const auto& source = size.width < supported_sizes[index].width ? largest_path : path;
         // DIAG(fallback)
         sgl::log_line("fast-forward map %ux%u: %s is missing or invalid; this size uses the game's 1280x1024 map",
-            size.width, size.height, path.u8string().c_str());
-        missing += "\n" + path.u8string();
+            size.width, size.height, source.u8string().c_str());
+        if (missing.find(source.u8string()) == std::string::npos) missing += "\n" + source.u8string();
     }
     if (!any) {
         error = "No fast-forward map in " + directory.u8string() + " is present and valid:" + missing;
