@@ -1,5 +1,7 @@
 #include "image_decoder.hpp"
 
+#include "diagnostics.hpp"
+
 #include <array>
 #include <climits>
 #include <mutex>
@@ -10,6 +12,28 @@
 namespace {
 std::mutex aim_mutex;
 thread_local bool decoder_active = false;
+
+using AimFileCall = int(__cdecl*)(void*, const char*, unsigned char*, long);
+
+bool is_null_output_write(const EXCEPTION_POINTERS* pointers, const std::uint32_t* image) noexcept {
+    const auto* record = pointers->ExceptionRecord;
+    return record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2 &&
+        record->ExceptionInformation[0] == 1 && image[0] == 0;
+}
+
+// AIM_CONVERT_MEMFILE allocates the pixel buffer itself and does not check the allocation: when the game's 32-bit
+// address space is exhausted it writes the image relative to a null pointer, into the game's code. Only that write,
+// with AIM's pixel pointer still null, is turned into a failed decode; any other fault is left to crash.
+int call_aim(AimFileCall call, std::uint32_t* image, const char* name, unsigned char* data, long size,
+    bool decoding, bool& out_of_memory) noexcept {
+    __try {
+        return call(image, name, data, size);
+    } __except (decoding && is_null_output_write(GetExceptionInformation(), image) ?
+        EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        out_of_memory = true;
+        return 0;
+    }
+}
 }
 
 namespace sgl {
@@ -56,8 +80,15 @@ HRESULT ImageDecoder::process(const char* name, std::vector<std::uint8_t>& encod
     std::array<std::uint32_t, 23> image = {};
     initialize_(image.data());
     decoder_active = true;
-    const int result = (pixels ? decode_ : inspect_)(image.data(), name, encoded.data(), static_cast<long>(encoded.size()));
+    bool out_of_memory = false;
+    const int result = call_aim(pixels ? decode_ : inspect_, image.data(), name, encoded.data(),
+        static_cast<long>(encoded.size()), pixels, out_of_memory);
     decoder_active = false;
+    if (out_of_memory) {
+        log_line("AIM could not allocate %ux%u pixels of %s: out of memory", image[2], image[3], name);
+        release_(image.data());
+        return E_OUTOFMEMORY;
+    }
     HRESULT status = E_FAIL;
     last_layout_ = {image[4], image[5], image[6]};
     if (result) {
