@@ -59,8 +59,11 @@ HRESULT SurfaceRenderer::initialize() noexcept {
     if (device_) return S_OK;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-        nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+    // The renderer records all its work on the game thread. With its worker thread, the NVIDIA driver grows the
+    // process heap by several MB a minute while the game plays, until the game's 2 GB address space runs out.
+    HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+        D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+        &context);
     if (FAILED(result)) {
         // DIAG(startup): detail for the failure that sgl_InitHardware reports
         log_line("D3D11CreateDevice (hardware) failed: 0x%08lX", static_cast<unsigned long>(result));
