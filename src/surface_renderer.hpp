@@ -112,6 +112,15 @@ private:
     // Creates, once, a shader-readable texture of the surface's size and format for copies of its pixels.
     HRESULT create_copy_texture(const Surface& surface, Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
         Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>& view) noexcept;
+    // Creates, once, the CPU-readable copy of a BGRA surface used by readbacks.
+    HRESULT ensure_staging(Surface& surface) noexcept;
+    // CreateTexture2D that, when the game's 32-bit address space is exhausted, releases the copies that are recreated
+    // on demand (reclaim_memory) and tries once more.
+    HRESULT create_texture(const D3D11_TEXTURE2D_DESC& desc, Microsoft::WRL::ComPtr<ID3D11Texture2D>& texture,
+        const Surface* keep) noexcept;
+    // Releases the staging, background and snapshot textures of every surface but keep, after recording the queued
+    // draws that use them. Returns whether anything was released.
+    bool reclaim_memory(const Surface* keep) noexcept;
     HRESULT draw_impl(void* source_id, const DecodedImage& source, void* mask_id,
         const DecodedImage* mask, void* target_id, DecodedImage& target, Rect source_rect,
         Rect target_rect, RECT clip, std::optional<std::uint32_t> key, BlendMode blend,

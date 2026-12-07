@@ -107,7 +107,7 @@ HRESULT SurfaceRenderer::surface(void* id, const DecodedImage& image, Surface*& 
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     if (image.format != ImageFormat::Indexed8) desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
-    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &next.texture);
+    HRESULT hr = create_texture(desc, next.texture, nullptr);
     if (FAILED(hr)) return hr;
     next.description = desc;
     hr = device_->CreateShaderResourceView(next.texture.Get(), nullptr, &next.view);
@@ -120,12 +120,9 @@ HRESULT SurfaceRenderer::surface(void* id, const DecodedImage& image, Surface*& 
         if (FAILED(hr)) return hr;
         hr = device_->CreateShaderResourceView(next.palette.Get(), nullptr, &next.palette_view);
     } else {
+        // The staging copy for readbacks is created by the first readback (ensure_staging): most BGRA surfaces are
+        // sprites that are only drawn from, and a staging texture is CPU memory in the 32-bit game's address space.
         hr = device_->CreateRenderTargetView(next.texture.Get(), nullptr, &next.target);
-        if (FAILED(hr)) return hr;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        hr = device_->CreateTexture2D(&desc, nullptr, &next.staging);
     }
     if (FAILED(hr)) return hr;
     try {
@@ -176,13 +173,70 @@ HRESULT SurfaceRenderer::create_copy_texture(const Surface& surface, ComPtr<ID3D
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     ComPtr<ID3D11Texture2D> created;
     ComPtr<ID3D11ShaderResourceView> created_view;
-    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &created);
+    HRESULT hr = create_texture(desc, created, &surface);
     if (FAILED(hr)) return hr;
     hr = device_->CreateShaderResourceView(created.Get(), nullptr, &created_view);
     if (FAILED(hr)) return hr;
     texture = created;
     view = created_view;
     return S_OK;
+}
+
+HRESULT SurfaceRenderer::ensure_staging(Surface& surface) noexcept {
+    if (surface.staging) return S_OK;
+    D3D11_TEXTURE2D_DESC desc = surface.description;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    return create_texture(desc, surface.staging, &surface);
+}
+
+HRESULT SurfaceRenderer::create_texture(const D3D11_TEXTURE2D_DESC& desc, ComPtr<ID3D11Texture2D>& texture,
+    const Surface* keep) noexcept {
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &texture);
+    if (hr != E_OUTOFMEMORY || !reclaim_memory(keep)) return hr;
+    hr = device_->CreateTexture2D(&desc, nullptr, &texture);
+    log_line("texture %ux%u format %u: out of memory, released the renderer's reclaimable copies; retry %s (0x%08lX)",
+        desc.Width, desc.Height, static_cast<unsigned>(desc.Format), SUCCEEDED(hr) ? "succeeded" : "failed",
+        static_cast<unsigned long>(hr));
+    return hr;
+}
+
+bool SurfaceRenderer::reclaim_memory(const Surface* keep) noexcept {
+    if (!context_) return false;
+    // Queued draws read the background and snapshot copies through raw pointers.
+    flush_pending();
+    // A view still bound to the pipeline keeps its texture alive.
+    context_->OMSetRenderTargets(0, nullptr, nullptr);
+    bound_target_ = nullptr;
+    ID3D11ShaderResourceView* empty[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT] = {};
+    context_->PSSetShaderResources(0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, empty);
+    compositor_.invalidate_renderer_bindings();
+    bool released = false;
+    for (auto& entry : surfaces_) {
+        auto& surface = entry.second;
+        if (&surface == keep) continue;
+        released = released || surface.staging || surface.background || surface.snapshot;
+        surface.staging.Reset();
+        surface.background.Reset();
+        surface.background_view.Reset();
+        surface.snapshot.Reset();
+        surface.snapshot_view.Reset();
+    }
+    if (!released) return false;
+    // The runtime destroys released resources once the GPU is done with them: wait for that, briefly.
+    D3D11_QUERY_DESC query_desc{D3D11_QUERY_EVENT, 0};
+    ComPtr<ID3D11Query> query;
+    if (SUCCEEDED(device_->CreateQuery(&query_desc, &query))) {
+        context_->End(query.Get());
+        BOOL done = FALSE;
+        for (int attempt = 0; attempt < 2000 && context_->GetData(query.Get(), &done, sizeof(done), 0) == S_FALSE; ++attempt)
+            Sleep(1);
+    } else {
+        context_->Flush();
+    }
+    return true;
 }
 
 HRESULT SurfaceRenderer::draw_water(void* id, const DecodedImage& image, const RECT* tiles, UINT tile_count, RECT area,
@@ -564,7 +618,7 @@ HRESULT SurfaceRenderer::synchronize_to_cpu(void* id, DecodedImage& image) noexc
     auto& target = found->second;
     if (!target.cpu_needs_readback || target.cpu_needs_upload) return S_OK;
     if (pending_target_ == target.texture.Get()) flush_pending();
-    if (!context_ || !target.staging || image.pixels.empty() ||
+    if (!context_ || image.pixels.empty() ||
         (image.format != ImageFormat::Bgra32 && image.format != ImageFormat::Bgr24) ||
         image.pitch < static_cast<std::uint64_t>(image.width) * bytes_per_pixel(image.format) ||
         static_cast<std::uint64_t>(image.pitch) * image.height > image.pixels.size()) return E_INVALIDARG;
@@ -575,6 +629,7 @@ HRESULT SurfaceRenderer::synchronize_to_cpu(void* id, DecodedImage& image) noexc
         target.gpu_dirty = {};
         return S_OK;
     }
+    if (const HRESULT staged = ensure_staging(target); FAILED(staged)) return staged;
     const long long started = performance_counter();
     context_->OMSetRenderTargets(0, nullptr, nullptr);
     bound_target_ = nullptr;
@@ -624,7 +679,7 @@ HRESULT SurfaceRenderer::synchronize_region_to_cpu(void* id, DecodedImage& image
     auto& target = found->second;
     if (!target.cpu_needs_readback || target.cpu_needs_upload) return S_OK;
     if (pending_target_ == target.texture.Get()) flush_pending();
-    if (!context_ || !target.staging || image.format != ImageFormat::Bgra32 || image.pixels.empty() ||
+    if (!context_ || image.format != ImageFormat::Bgra32 || image.pixels.empty() ||
         image.pitch < static_cast<std::uint64_t>(image.width) * 4 ||
         static_cast<std::uint64_t>(image.pitch) * image.height > image.pixels.size()) return E_INVALIDARG;
     const RECT& dirty = target.gpu_dirty;
@@ -632,6 +687,7 @@ HRESULT SurfaceRenderer::synchronize_region_to_cpu(void* id, DecodedImage& image
         std::min({region.right, dirty.right, static_cast<LONG>(image.width)}),
         std::min({region.bottom, dirty.bottom, static_cast<LONG>(image.height)})};
     if (region.left >= region.right || region.top >= region.bottom) return S_OK;
+    if (const HRESULT staged = ensure_staging(target); FAILED(staged)) return staged;
     const long long started = performance_counter();
     const D3D11_BOX box{static_cast<UINT>(region.left), static_cast<UINT>(region.top), 0,
         static_cast<UINT>(region.right), static_cast<UINT>(region.bottom), 1};

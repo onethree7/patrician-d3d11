@@ -391,6 +391,16 @@ void install() noexcept;
 void remove() noexcept;
 }
 
+bool is_game_chrome(const std::string& name) noexcept;
+
+// Decoded pixels stay for the texture's lifetime, so the archive bytes are no longer needed, except by the textures that
+// are decoded again for a new resolution (stage_resolution_textures). Kept, they would hold a second copy of every image
+// the game has shown in the 32-bit address space.
+static void release_encoded_after_decode(Texture& texture) noexcept {
+    if (!texture.image.pixels.empty() && !is_game_chrome(texture.name) && !is_fast_forward_map(texture.name.c_str()))
+        std::vector<std::uint8_t>().swap(texture.encoded);
+}
+
 extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t flags) {
     if (!name || !*name) return nullptr;
     try {
@@ -433,6 +443,7 @@ extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t f
             sgl::set_fast_forward_map_source_size({texture->image.width, texture->image.height});
         }
         sgl::adapt_game_chrome(name, texture->image);
+        release_encoded_after_decode(*texture);
         const auto& image = texture->image;
         const auto width = static_cast<std::uint16_t>(image.width);
         const auto height = static_cast<std::uint16_t>(image.height);
@@ -561,6 +572,7 @@ static int lock_texture(Texture& texture, LockOutput* output, int flags, bool ex
                 sgl::unimplemented(message);
             }
             image = std::move(decoded);
+            release_encoded_after_decode(texture);
             if (image.format == sgl::ImageFormat::Indexed8)
                 apply_palette_color_key(image.palette.data(), image.palette.size(), texture.key, texture.keyed);
             apply_color_key(image, texture.key, texture.keyed);
