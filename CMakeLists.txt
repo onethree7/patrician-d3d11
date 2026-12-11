@@ -69,7 +69,7 @@ file(WRITE "${generated_definition}" "${definition}")
 
 add_library(PatricianSGL SHARED src/unimplemented.cpp src/archive_state.cpp src/color_key.cpp src/texture_info.cpp src/memory_texture.cpp src/mouse_input_transform.cpp src/legacy_render_state.cpp "${generated_source}" "${generated_definition}")
 target_include_directories(PatricianSGL PRIVATE src)
-target_sources(PatricianSGL PRIVATE src/game_resolution.cpp src/game_window_binding.cpp)
+target_sources(PatricianSGL PRIVATE src/game_resolution.cpp src/game_window_binding.cpp src/city_bottom_band.cpp)
 target_compile_features(PatricianSGL PRIVATE cxx_std_17)
 target_compile_definitions(PatricianSGL PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(PatricianSGL PRIVATE /W4 /WX /permissive-)

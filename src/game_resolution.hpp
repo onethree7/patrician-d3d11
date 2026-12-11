@@ -28,6 +28,8 @@ bool install_game_resolution(DisplaySize size, std::string& error);
 bool update_game_resolution(DisplaySize size) noexcept;
 bool refresh_accelerated_map_layout() noexcept;
 void remove_game_resolution() noexcept;
+// Widens the City Map's bottom band by one pixel in the verified executable (city_bottom_band.cpp); once per process.
+void patch_city_bottom_band() noexcept;
 // Rewrites the minimum frame time of the game's frame limiter (FUN_004bd180, originally 20 ms). No value restores
 // the original limiter. Requires an installed game resolution binding; a no-op for programs without one.
 bool set_game_frame_limit(std::optional<unsigned> max_fps) noexcept;
