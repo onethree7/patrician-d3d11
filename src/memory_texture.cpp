@@ -2798,11 +2798,11 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
     const bool indexed = src.image.format == sgl::ImageFormat::Indexed8;
     const auto color_flags = flags & flags_color_key;
     // The original library's behavior, measured for every source format, color flags value, blend byte and constant
-    // color (tests/blend_matrix_oracle.cpp): blend byte 1 alpha-blends with source alpha times the constant color when
-    // the color flags are 3 or the color is not opaque white, and otherwise copies the source without color-keyed
-    // pixels; 2 multiplies and 3 adds, both scaled by the constant color when its RGB is not white; 5 is a doubled
-    // multiply for BGRA sources. Every other blend byte, including all values above 7, copies the source unchanged,
-    // ignoring the constant color and the color key.
+    // color (the blend suite of tests/sgl_sweep_oracle.cpp): blend byte 1 alpha-blends with source alpha times the
+    // constant color when the color flags are 3 or the color is not opaque white, and otherwise copies the source
+    // without color-keyed pixels; 2 multiplies and 3 adds, both scaled by the constant color when its RGB is not white;
+    // 5 is a doubled multiply for BGRA sources. Every other blend byte, including all values above 7, copies the source
+    // unchanged, ignoring the constant color and the color key.
     const bool white_rgb = (constant_color & 0x00ffffffu) == 0x00ffffffu;
     const bool alpha_blend = blend == 1 && (color_flags == 3 || constant_color != 0xffffffffu);
     const bool keyed_copy = blend == 1 && !alpha_blend;
