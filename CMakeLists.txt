@@ -231,6 +231,27 @@ if(BUILD_TESTING)
     target_compile_definitions(original_archive_oracle PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(original_archive_oracle PRIVATE /W4 /WX /permissive-)
     target_link_libraries(original_archive_oracle PRIVATE sgl_archive_reader sgl_image_decoder sgl_compositor)
+    # The export contract check runs with every CTest when Node.js is found. The comparisons with the original library,
+    # the only automated checks of texture loading, fonts and text, need the GOG reference installation (docs/BUILD.md)
+    # and are registered only when P3_REFERENCE_DIRECTORY names it; they carry the label original.
+    find_program(P3_NODE node)
+    if(P3_NODE)
+        add_test(NAME export_contract COMMAND "${P3_NODE}" tests/test-exports.mjs $<TARGET_FILE_DIR:PatricianSGL>
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    set(P3_REFERENCE_DIRECTORY "" CACHE PATH "GOG Patrician III installation for the original-library comparisons")
+    if(P3_REFERENCE_DIRECTORY)
+        find_program(P3_PWSH pwsh REQUIRED)
+        if(NOT P3_NODE)
+            message(FATAL_ERROR "P3_REFERENCE_DIRECTORY requires Node.js for the comparison sweep.")
+        endif()
+        add_test(NAME original_sgl COMMAND "${P3_PWSH}" -NoProfile -File tests/run-original-oracle.ps1
+            -ReferenceDirectory "${P3_REFERENCE_DIRECTORY}" -Executable $<TARGET_FILE:original_sgl_oracle>
+            -ReplacementLibrary $<TARGET_FILE:PatricianSGL> WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME original_sweep COMMAND "${P3_NODE}" tests/run-sweep.mjs $<TARGET_FILE:sgl_sweep_oracle>
+            "${P3_REFERENCE_DIRECTORY}" $<TARGET_FILE:PatricianSGL> WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+        set_tests_properties(original_sgl original_sweep PROPERTIES LABELS original TIMEOUT 3600)
+    endif()
     set(RENDERDOC_INCLUDE_DIR "" CACHE PATH "Optional RenderDoc API header directory")
     if(RENDERDOC_INCLUDE_DIR)
         if(NOT EXISTS "${RENDERDOC_INCLUDE_DIR}/renderdoc_app.h")
