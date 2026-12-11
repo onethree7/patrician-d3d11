@@ -656,6 +656,8 @@ HRESULT Compositor::initialize(ID3D11Device* device) noexcept {
     buffer.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     result = device->CreateBuffer(&buffer, nullptr, &water_constants);
     if (FAILED(result)) return result;
+    // Every object above exists. They are stored together and never reset one by one, so a non-null device_ means the
+    // whole pipeline is ready: prepare and draw_water check only device_. Keep it that way when adding objects.
     device_ = device;
     water_vertex_shader_ = water_vertex_shader;
     water_order_shader_ = water_pixel_shaders[0];
@@ -761,11 +763,8 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
         return result;
     };
     if (failure_stage) *failure_stage = "compositor parameter validation";
-    if (!context || !target || !source || !device_ || !vertex_shader_ || !pixel_shader_ || !keyed_pixel_shader_ ||
-        !alpha_pixel_shader_ || !multiply_pixel_shader_ || !multiply_modulated_pixel_shader_ || !multiply2_pixel_shader_ || !fill_alpha_pixel_shader_ ||
-        !additive_pixel_shader_ || !additive_modulated_pixel_shader_ || !input_layout_ || !indexed_shader_ || !keyed_indexed_shader_ ||
-        !alpha_indexed_shader_ || !multiply_indexed_shader_ || !multiply_modulated_indexed_shader_ || !additive_indexed_shader_ ||
-        !additive_modulated_indexed_shader_ || !alpha_masked_indexed_shader_ || !sampler_ || !present_sampler_ || !rasterizer_ || !target_width || !target_height ||
+    // device_ stands for every pipeline object: initialize sets them all together (see there).
+    if (!context || !target || !source || !device_ || !target_width || !target_height ||
         !valid_rect(source_rect) || !valid_rect(destination_rect)) return fail("compositor invalid/null inputs or rectangles", E_INVALIDARG);
     if (blend != BlendMode::Opaque && blend != BlendMode::Alpha && blend != BlendMode::Multiply &&
         blend != BlendMode::MultiplyModulated && blend != BlendMode::Multiply2 &&
@@ -1170,7 +1169,7 @@ HRESULT Compositor::reserve_water_area(UINT width, UINT height) noexcept {
 HRESULT Compositor::draw_water(ID3D11DeviceContext* context, const WaterDraw& draw) noexcept {
     const LONG area_width = draw.area.right - draw.area.left;
     const LONG area_height = draw.area.bottom - draw.area.top;
-    if (!context || !device_ || !water_finish_shader_ || !draw.target || !draw.source || !draw.tiles ||
+    if (!context || !device_ || !draw.target || !draw.source || !draw.tiles ||
         !draw.tile_count || draw.tile_count > (1u << 20) || !draw.heights || !draw.limit_width || !draw.limit_height ||
         !draw.target_width || !draw.target_height || draw.target_width > 0xffff || draw.target_height > 0xffff ||
         draw.area.left < 0 || draw.area.top < 0 || area_width <= 0 || area_height <= 0 ||
