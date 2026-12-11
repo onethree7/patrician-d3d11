@@ -1,0 +1,18 @@
+# Static-analysis checks for the renderer and test sources. Run per source file with the MSVC x86 target, for example:
+#   clang-tidy src/compositor.cpp -- --target=i686-pc-windows-msvc -fms-extensions -fms-compatibility
+#     -std=c++17 -Isrc -Ibuild -Ithird_party/nis -DWIN32_LEAN_AND_MEAN -DNOMINMAX
+Checks: >
+  -*,
+  clang-analyzer-*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  performance-*,
+  misc-redundant-expression,
+  misc-unused-*,
+  cppcoreguidelines-init-variables,
+  cppcoreguidelines-pro-type-member-init,
+  readability-function-cognitive-complexity
+CheckOptions:
+  readability-function-cognitive-complexity.Threshold: 25
+HeaderFilterRegex: 'src/.*'

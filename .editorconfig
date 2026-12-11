@@ -1,0 +1,18 @@
+root = true
+
+# Line endings are left as they are: some files are CRLF, most are LF.
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{cpp,hpp,h,hlsl,mjs,js,json,cmake,ps1,py}]
+indent_style = space
+indent_size = 4
+
+[CMakeLists.txt]
+indent_style = space
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
