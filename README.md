@@ -111,15 +111,15 @@ You’ll need Windows, Visual Studio 2022 with the C++ desktop workload, x86 too
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-node tests/test-exports.mjs
 ```
 
 The build produces `build\Release\ddraw_Dll.dll`. For a local installation, copy the DLL into the game folder and the contents of `assets\` into `renderer-assets\`.
 
-The unit tests run without game files. To compare rendering against the original library, point the comparison runner at a game folder containing the original `ddraw_Dll.dll`, `AIM.dll`, `archiver.dll`, and `p2arch0_eng.cpr`.
+The unit tests and the export check run without game files. To compare rendering against the original library, configure with a game folder containing the original `ddraw_Dll.dll`, `AIM.dll`, `archiver.dll`, and `p2arch0_eng.cpr`. CTest then also runs the comparisons (labelled `original`, they need PowerShell 7):
 
 ```powershell
-node tests/run-sweep.mjs build\Release\sgl_sweep_oracle.exe "<game folder>" build\Release\ddraw_Dll.dll
+cmake -S . -B build -DP3_REFERENCE_DIRECTORY="<game folder>"
+ctest --test-dir build -C Release -L original --output-on-failure
 ```
 
 </details>
