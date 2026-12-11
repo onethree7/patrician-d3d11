@@ -357,10 +357,8 @@ HRESULT SurfaceRenderer::draw_impl(void* source_id, const DecodedImage& source, 
     if (failure_stage) *failure_stage = "destination surface creation";
     hr = surface(target_id, target, dst);
     if (FAILED(hr)) return hr;
-    // Insertion can rehash the map, so reacquire both references.
-    src = &surfaces_.at(source_id);
-    if (mask) mask_surface = &surfaces_.at(mask_id);
-    dst = &surfaces_.at(target_id);
+    // src and mask_surface stay valid: inserting into (or rehashing) the unordered_map invalidates iterators only, never
+    // pointers to its elements.
     // Queued draws belong to one target; recording them before switching keeps the GPU order intact.
     if (pending_target_ && pending_target_ != dst->texture.Get()) flush_pending();
     // The last recorded draw leaves its target bound. Unbind it only when this draw reads it; binding a bound render
