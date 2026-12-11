@@ -1,6 +1,5 @@
 root = true
 
-# Line endings are left as they are: some files are CRLF, most are LF.
 [*]
 charset = utf-8
 insert_final_newline = true
@@ -16,3 +15,11 @@ indent_size = 4
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Line endings: LF, except the files that have always been CRLF. Editors keep each file's ending on save, so a file
+# does not end up with both.
+[*.{cpp,hpp,h,hlsl,mjs,js,ps1,py,md}]
+end_of_line = lf
+
+[{CMakeLists.txt,tests/original_sgl_oracle.cpp,tests/screen_integration.cpp,tests/qhd_scroll_clips.hpp,*.cmd}]
+end_of_line = crlf
