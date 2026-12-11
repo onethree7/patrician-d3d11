@@ -1,10 +1,8 @@
 #include "nis_scaler.hpp"
-#include "diagnostics.hpp"
 
-#include <d3dcompiler.h>
 #define NIS_ALIGNED(x)
 #include "NIS_Config.h"
-#include "nis_shader.hpp"
+#include "shaders/nis_shaders.hpp"
 
 using Microsoft::WRL::ComPtr;
 
@@ -12,22 +10,11 @@ namespace sgl {
 
 HRESULT NisScaler::initialize(ID3D11Device* device, unsigned sharpness) noexcept {
     if (!device || device_ || sharpness > 100) return E_INVALIDARG;
-    const D3D_SHADER_MACRO defines[] = {
-        {"NIS_BLOCK_WIDTH", "32"}, {"NIS_BLOCK_HEIGHT", "24"},
-        {"NIS_THREAD_GROUP_SIZE", "256"}, {"NIS_VIEWPORT_SUPPORT", "1"}, {nullptr, nullptr}
-    };
-    ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> diagnostics;
-    HRESULT hr = D3DCompile(nis_shader, sizeof(nis_shader) - 1, nullptr, defines, nullptr,
-        "main", "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, &diagnostics);
-    if (FAILED(hr)) {
-        // DIAG(fallback)
-        log_line("NIS shader compilation failed: %s",
-            diagnostics ? static_cast<const char*>(diagnostics->GetBufferPointer()) : "(no compiler output)");
-        return hr;
-    }
+    // The scaler is a compute shader of shader model 5.0. Devices below feature level 11_0 (WARP under older runtimes,
+    // some translation layers) present with PresentSharp instead.
+    if (device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return DXGI_ERROR_UNSUPPORTED;
     ComPtr<ID3D11ComputeShader> shader;
-    hr = device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader);
+    HRESULT hr = device->CreateComputeShader(nis_main, sizeof(nis_main), nullptr, &shader);
     if (FAILED(hr)) return hr;
 
     ComPtr<ID3D11ShaderResourceView> coefficients[2];

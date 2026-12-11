@@ -76,15 +76,45 @@ target_compile_options(PatricianSGL PRIVATE /W4 /WX /permissive-)
 target_link_libraries(PatricianSGL PRIVATE user32 gdi32 bcrypt)
 set_target_properties(PatricianSGL PROPERTIES OUTPUT_NAME ddraw_Dll PREFIX "")
 
-set(nis_main "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nis/NIS_Main.hlsl")
-set(nis_scaler "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nis/NIS_Scaler.h")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${nis_main}" "${nis_scaler}")
-file(READ "${nis_main}" nis_main_source)
-file(READ "${nis_scaler}" nis_scaler_source)
-string(REPLACE "#include \"NIS_Scaler.h\"" "${nis_scaler_source}" nis_source "${nis_main_source}")
-string(HEX "${nis_source}" nis_hex)
-string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," nis_bytes "${nis_hex}")
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/nis_shader.hpp" "static constexpr unsigned char nis_shader[] = {${nis_bytes}0};\n")
+# The shaders are compiled with the build and embedded as bytecode: the renderer needs no shader compiler at run time
+# (d3dcompiler_47.dll is missing, or of the wrong bitness, in some Wine prefixes). fxc comes with the Windows SDK; the
+# options match the former run-time compilation (/Ges for D3DCOMPILE_ENABLE_STRICTNESS).
+get_filename_component(windows_kits
+    "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]" ABSOLUTE)
+find_program(P3_FXC fxc HINTS "${windows_kits}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64" REQUIRED)
+set(shader_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(shader_headers)
+# Compiles entry of source to shaders/<name>.h holding the byte array name; listed in the include file group.
+function(add_shader group name source profile entry)
+    set(output "${shader_dir}/${name}.h")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${P3_FXC}" /nologo /T ${profile} /E ${entry} /Vn ${name} ${ARGN} /Fh "${output}" "${source}"
+        DEPENDS "${source}" ${shader_depends} VERBATIM)
+    set(shader_headers ${shader_headers} "${output}" PARENT_SCOPE)
+    set(${group} "${${group}}#include \"shaders/${name}.h\"\n" PARENT_SCOPE)
+endfunction()
+set(compositor_source "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/compositor.hlsl")
+add_shader(compositor_shaders compositor_vertex_main "${compositor_source}" vs_4_0 vertex_main /Ges)
+foreach(entry pixel_main keyed_pixel_main alpha_pixel_main multiply_pixel_main multiply_modulated_pixel_main
+        multiply2_pixel_main fill_alpha_pixel_main additive_pixel_main additive_modulated_pixel_main indexed_main
+        keyed_indexed_main alpha_indexed_main multiply_indexed_main multiply_modulated_indexed_main
+        additive_indexed_main additive_modulated_indexed_main alpha_masked_indexed_main)
+    add_shader(compositor_shaders compositor_${entry} "${compositor_source}" ps_4_0 ${entry} /Ges)
+endforeach()
+set(water_source "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/water.hlsl")
+add_shader(compositor_shaders water_vertex "${water_source}" vs_4_0 water_vertex /Ges)
+foreach(entry water_order water_start water_jump water_finish)
+    add_shader(compositor_shaders ${entry} "${water_source}" ps_4_0 ${entry} /Ges)
+endforeach()
+set(margin_source "${CMAKE_CURRENT_SOURCE_DIR}/src/shaders/margin.hlsl")
+add_shader(presentation_shaders margin_vertex_main "${margin_source}" vs_4_0 vertex_main /O3)
+add_shader(presentation_shaders margin_pixel_main "${margin_source}" ps_4_0 pixel_main /O3)
+set(shader_depends "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nis/NIS_Scaler.h")
+add_shader(nis_shaders nis_main "${CMAKE_CURRENT_SOURCE_DIR}/third_party/nis/NIS_Main.hlsl" cs_5_0 main /Ges
+    /D NIS_BLOCK_WIDTH=32 /D NIS_BLOCK_HEIGHT=24 /D NIS_THREAD_GROUP_SIZE=256 /D NIS_VIEWPORT_SUPPORT=1)
+foreach(group compositor_shaders presentation_shaders nis_shaders)
+    file(WRITE "${shader_dir}/${group}.hpp" "#pragma once\n${${group}}")
+endforeach()
 
 # Log file, startup notices and fatal-stop box; call sites are tagged DIAG(...) (see src/diagnostics.hpp).
 add_library(sgl_diagnostics STATIC src/diagnostics.cpp)
@@ -94,12 +124,13 @@ target_compile_options(sgl_diagnostics PRIVATE /W4 /WX /permissive-)
 target_include_directories(sgl_diagnostics PUBLIC src)
 target_link_libraries(PatricianSGL PRIVATE sgl_diagnostics)
 
-add_library(sgl_compositor STATIC src/compositor.cpp src/surface_renderer.cpp src/presentation.cpp src/display_config.cpp src/fps_overlay.cpp src/nis_scaler.cpp)
+add_library(sgl_compositor STATIC src/compositor.cpp src/surface_renderer.cpp src/presentation.cpp src/display_config.cpp src/fps_overlay.cpp src/nis_scaler.cpp
+    ${shader_headers})
 target_compile_features(sgl_compositor PUBLIC cxx_std_17)
 target_compile_definitions(sgl_compositor PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(sgl_compositor PRIVATE /W4 /WX /permissive-)
 target_include_directories(sgl_compositor PUBLIC src PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" third_party/nis)
-target_link_libraries(sgl_compositor PUBLIC d3d11 d3dcompiler dxgi comctl32 sgl_diagnostics)
+target_link_libraries(sgl_compositor PUBLIC d3d11 dxgi comctl32 sgl_diagnostics)
 target_link_libraries(PatricianSGL PRIVATE sgl_compositor)
 
 add_library(sgl_image_decoder STATIC src/image_decoder.cpp)

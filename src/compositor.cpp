@@ -1,6 +1,6 @@
 #include "compositor.hpp"
 
-#include <d3dcompiler.h>
+#include "shaders/compositor_shaders.hpp"
 #include <algorithm>
 #include <climits>
 #include <cstddef>
@@ -14,318 +14,6 @@ using Microsoft::WRL::ComPtr;
 namespace {
 // Color key value for draws without a key. The game keys on magenta, so the value never collides with a real key.
 constexpr std::uint32_t no_color_key = 0xffffffffu;
-
-constexpr char shader[] = R"(
-// Per-draw data (Geometry) arrives as instance attributes, so a run of draws is one instanced draw call. The vertex
-// shader passes it on unchanged and without interpolation; every pixel shader entry first copies it into the globals.
-struct Instance {
-    float4 destination : DESTINATION;
-    float4 source_uv : SOURCE_UV;
-    float2 output_size : OUTPUT_SIZE;
-    float2 source_origin : SOURCE_ORIGIN;
-    uint color_key : COLOR_KEY;
-    uint fixed_sampling : FIXED_SAMPLING;
-    uint2 fixed_origin : FIXED_ORIGIN;
-    uint2 fixed_step : FIXED_STEP;
-    float2 fractional_step : FRACTIONAL_STEP;
-    float4 modulation_color : MODULATION_COLOR;
-    int4 clip : CLIP;
-};
-struct Vertex {
-    float4 position : SV_Position;
-    float2 uv : TEXCOORD0;
-    nointerpolation float4 destination : DESTINATION;
-    nointerpolation float4 source_uv : SOURCE_UV;
-    nointerpolation float2 source_origin : SOURCE_ORIGIN;
-    nointerpolation uint color_key : COLOR_KEY;
-    nointerpolation uint fixed_sampling : FIXED_SAMPLING;
-    nointerpolation uint2 fixed_origin : FIXED_ORIGIN;
-    nointerpolation uint2 fixed_step : FIXED_STEP;
-    nointerpolation float2 fractional_step : FRACTIONAL_STEP;
-    nointerpolation float4 modulation_color : MODULATION_COLOR;
-    nointerpolation int4 clip : CLIP;
-};
-static float4 destination;
-static float4 source_uv;
-static float2 source_origin;
-static uint color_key;
-static uint fixed_sampling;
-static uint2 fixed_origin;
-static uint2 fixed_step;
-static float2 fractional_step;
-static float4 modulation_color;
-bool line_covers_pixel(Vertex input) {
-    int2 pixel = int2(input.position.xy);
-    bool steep = (input.fixed_origin.y & 1) != 0;
-    int major = steep ? pixel.y : pixel.x;
-    int minor = steep ? pixel.x : pixel.y;
-    int major_first = steep ? int(input.destination.y) : int(input.destination.x);
-    int major_last = (steep ? int(input.destination.w) : int(input.destination.z)) - 1;
-    int minor_first = steep ? int(input.destination.x) : int(input.destination.y);
-    int minor_last = (steep ? int(input.destination.z) : int(input.destination.w)) - 1;
-    uint step = (input.fixed_origin.y & 2) != 0 ? major_last - major : major - major_first;
-    // Count advances up to this step. Use integer operations available on shader model 4.
-    uint bits = input.fixed_origin.x << (31 - step);
-    bits -= (bits >> 1) & 0x55555555u;
-    bits = (bits & 0x33333333u) + ((bits >> 2) & 0x33333333u);
-    bits = (bits + (bits >> 4)) & 0x0f0f0f0fu;
-    int offset = (bits * 0x01010101u) >> 24;
-    return minor == ((input.fixed_origin.y & 4) != 0 ? minor_last - offset : minor_first + offset);
-}
-// Draws of one call may have different clips; each keeps the pixels inside its own, as a scissor would.
-void load_draw(Vertex input) {
-    int2 pixel = int2(input.position.xy);
-    if (any(pixel < input.clip.xy) || any(pixel >= input.clip.zw)) discard;
-    if (input.fixed_sampling == 5 && !line_covers_pixel(input)) discard;
-    destination = input.destination;
-    source_uv = input.source_uv;
-    source_origin = input.source_origin;
-    color_key = input.color_key;
-    fixed_sampling = input.fixed_sampling;
-    fixed_origin = input.fixed_origin;
-    fixed_step = input.fixed_step;
-    fractional_step = input.fractional_step;
-    modulation_color = input.modulation_color;
-}
-Vertex vertex_main(uint id : SV_VertexID, Instance draw) {
-    static const float2 corners[6] = {
-        float2(0, 0), float2(1, 0), float2(0, 1),
-        float2(0, 1), float2(1, 0), float2(1, 1)
-    };
-    float2 corner = corners[id];
-    float2 pixel = lerp(draw.destination.xy, draw.destination.zw, corner);
-    Vertex result;
-    result.position = float4(pixel.x / draw.output_size.x * 2 - 1,
-                             1 - pixel.y / draw.output_size.y * 2, 0, 1);
-    result.uv = lerp(draw.source_uv.xy, draw.source_uv.zw, corner);
-    result.destination = draw.destination;
-    result.source_uv = draw.source_uv;
-    result.source_origin = draw.source_origin;
-    result.color_key = draw.color_key;
-    result.fixed_sampling = draw.fixed_sampling;
-    result.fixed_origin = draw.fixed_origin;
-    result.fixed_step = draw.fixed_step;
-    result.fractional_step = draw.fractional_step;
-    result.modulation_color = draw.modulation_color;
-    result.clip = draw.clip;
-    return result;
-}
-Texture2D source_texture : register(t0);
-Texture2D<uint> index_texture : register(t1);
-Texture2D palette_texture : register(t2);
-Texture2D background_texture : register(t3);
-Texture2D<uint> alpha_mask_texture : register(t4);
-SamplerState source_sampler : register(s0);
-SamplerState present_sampler : register(s1);
-float4 modulate_color(float4 color) {
-    return color * modulation_color;
-}
-float4 sample_pixel(Vertex input) {
-    if (fixed_sampling == 5) return source_texture.Load(int3(0, 0, 0));
-    if (fixed_sampling == 3) {
-        uint2 position = fixed_origin + uint2(floor(input.position.xy) - source_origin) * fixed_step;
-        uint2 pixel = position >> 15;
-        int2 weight = int2(position & 32767);
-        uint width, height;
-        source_texture.GetDimensions(width, height);
-        uint2 adjacent = min(pixel + 1, uint2(width - 1, height - 1));
-        int4 a = int4(round(source_texture.Load(int3(pixel, 0)) * 255));
-        int4 b = int4(round(source_texture.Load(int3(pixel.x, adjacent.y, 0)) * 255));
-        int4 c = int4(round(source_texture.Load(int3(adjacent.x, pixel.y, 0)) * 255));
-        int4 d = int4(round(source_texture.Load(int3(adjacent, 0)) * 255));
-        // Match the MMX filter's intermediate truncation before multiplication.
-        int4 left = (a << 6) + (((b - a) * weight.y) >> 9);
-        int4 right = (c << 6) + (((d - c) * weight.y) >> 9);
-        return float4(((left >> 1) + (((right - left) * weight.x) >> 16)) >> 5) / 255.0;
-    }
-    if (fixed_sampling == 1) {
-        uint2 pixel = fixed_origin + ((uint2(floor(input.position.xy) - destination.xy) * fixed_step + (fixed_step >> 1)) >> 16);
-        return source_texture.Load(int3(pixel, 0));
-    }
-    if (fixed_sampling == 2) {
-        float2 pixel_center = floor(input.position.xy) + 0.5;
-        float2 relative = max(pixel_center - destination.xy, 0.0);
-        uint2 pixel = uint2(floor(source_origin + relative * fractional_step));
-        return source_texture.Load(int3(pixel, 0));
-    }
-    if (fixed_sampling == 4) {
-        uint width, height;
-        source_texture.GetDimensions(width, height);
-        float2 size = float2(width, height);
-        float2 texel = input.uv * size;
-        float2 seam = floor(texel + 0.5);
-        texel = seam + clamp((texel - seam) / max(fwidth(texel), 1e-5), -0.5, 0.5);
-        // Never blend in texels outside the source rectangle.
-        texel = clamp(texel, source_uv.xy * size + 0.5, source_uv.zw * size - 0.5);
-        return source_texture.SampleLevel(present_sampler, texel / size, 0);
-    }
-    return source_texture.Sample(source_sampler, input.uv);
-}
-float4 pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return modulate_color(sample_pixel(input));
-}
-bool matches_key(float4 color) {
-    uint4 channels = uint4(round(saturate(color) * 255));
-    uint packed = (channels.a << 24) | (channels.r << 16) | (channels.g << 8) | channels.b;
-    return packed == (color_key & 0xffffff);
-}
-float4 keyed_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    float4 color = sample_pixel(input);
-    if (matches_key(color)) discard;
-    return modulate_color(color);
-}
-float4 alpha_blend(float4 color, Vertex input, uint repeats) {
-    // The original scales every channel by the constant color with (source * constant) >> 8, which is also the
-    // (source * 255) >> 8 it applies for opaque white.
-    int4 source = int4(round(saturate(color) * 255));
-    int4 tint = int4(round(saturate(modulation_color) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    source = (source * tint) >> 8;
-    do {
-        int4 product = (source - background) * source.a;
-        product = (product << 16) >> 16;
-        int4 next = (background + (product >> 8)) & 255;
-        if (all(next == background)) break;
-        background = next;
-    } while (--repeats != 0);
-    return float4(background) / 255.0;
-}
-float4 alpha_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return alpha_blend(sample_pixel(input), input, color_key);
-}
-float4 additive_blend(float4 color, Vertex input) {
-    int4 source = int4(round(saturate(color) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    return float4(min(source.rgb + background.rgb, int3(255, 255, 255)), 255) / 255.0;
-}
-float4 additive_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return additive_blend(sample_pixel(input), input);
-}
-float4 additive_modulated_blend(float4 color, Vertex input) {
-    int3 source = int3(round(saturate(color.rgb) * 255));
-    int3 tint = int3(round(saturate(modulation_color.rgb) * 255));
-    int3 background = int3(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0)).rgb) * 255));
-    source = (source * tint) >> 8;
-    return float4(min(source + background, int3(255, 255, 255)), 255) / 255.0;
-}
-float4 additive_modulated_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return additive_modulated_blend(sample_pixel(input), input);
-}
-float4 multiply_blend(float4 color, Vertex input) {
-    int4 source = int4(round(saturate(color) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    return float4((source * background) >> 8) / 255.0;
-}
-float4 multiply_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return multiply_blend(sample_pixel(input), input);
-}
-float4 multiply_modulated_blend(float4 color, Vertex input) {
-    int4 source = int4(round(saturate(color) * 255));
-    int4 tint = int4(round(saturate(modulation_color) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    source = (source * tint) >> 8;
-    return float4((source * background) >> 8) / 255.0;
-}
-float4 multiply_modulated_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return multiply_modulated_blend(sample_pixel(input), input);
-}
-float4 multiply2_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    // The original doubled multiply ignores the constant color.
-    int4 source = int4(round(saturate(sample_pixel(input)) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    return float4(min((source * background * 2) >> 8, 255)) / 255.0;
-}
-float4 fill_alpha_pixel_main(Vertex input) : SV_Target {
-    load_draw(input);
-    int3 source = int3(round(saturate(sample_pixel(input).rgb) * 255));
-    int alpha = int(round(saturate(modulation_color.a) * 255));
-    int3 background = int3(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0)).rgb) * 255));
-    return float4(((source * alpha) >> 8) + ((background * (255 - alpha)) >> 8), 255) / 255.0;
-}
-uint2 indexed_pixel(Vertex input) {
-    uint width, height;
-    index_texture.GetDimensions(width, height);
-    uint2 pixel = uint2(input.uv * float2(width, height));
-    if (fixed_sampling == 1)
-        pixel = fixed_origin + ((uint2(floor(input.position.xy) - destination.xy) * fixed_step + (fixed_step >> 1)) >> 16);
-    else if (fixed_sampling == 2)
-        pixel = uint2(floor(source_origin + max(floor(input.position.xy) + 0.5 - destination.xy, 0.0) * fractional_step));
-    return min(pixel, uint2(width - 1, height - 1));
-}
-float4 sample_indexed(Vertex input) {
-    uint2 pixel = indexed_pixel(input);
-    uint index = index_texture.Load(int3(pixel, 0));
-    return palette_texture.Load(int3(index, 0, 0));
-}
-float4 indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return modulate_color(sample_indexed(input));
-}
-float4 keyed_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    float4 color = sample_indexed(input);
-    if (matches_key(color)) discard;
-    return modulate_color(color);
-}
-float4 alpha_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    float4 color = sample_indexed(input);
-    // Palette entries with the color key's RGB stay transparent whatever their alpha.
-    uint3 channels = uint3(round(saturate(color.rgb) * 255));
-    if (color_key != 0xffffffff && ((channels.r << 16) | (channels.g << 8) | channels.b) == (color_key & 0xffffff))
-        discard;
-    return alpha_blend(color, input, 1);
-}
-float4 multiply_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    int4 source = int4(round(saturate(sample_indexed(input)) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    return float4((source * background) >> 8) / 255.0;
-}
-float4 multiply_modulated_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    int4 source = int4(round(saturate(sample_indexed(input)) * 255));
-    int4 tint = int4(round(saturate(modulation_color) * 255));
-    int4 background = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    source = (source * tint) >> 8;
-    return float4((source * background) >> 8) / 255.0;
-}
-float4 additive_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return additive_blend(sample_indexed(input), input);
-}
-float4 additive_modulated_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    return additive_modulated_blend(sample_indexed(input), input);
-}
-float4 alpha_mask_blend(float4 color, uint mask_alpha, Vertex input) {
-    int4 source = int4(round(saturate(color) * 255));
-    int4 destination = int4(round(saturate(background_texture.Load(int3(uint2(input.position.xy), 0))) * 255));
-    int4 tint = int4(round(saturate(modulation_color) * 255));
-    int opacity = (int(mask_alpha) * tint.a) >> 8;
-    source.rgb = (source.rgb * tint.rgb) >> 8;
-    int4 output_color;
-    output_color.rgb = (source.rgb * opacity + destination.rgb * (256 - opacity)) >> 8;
-    output_color.a = 255 - ((opacity * (255 - opacity) + 255) >> 8);
-    return float4(output_color) / 255.0;
-}
-float4 alpha_masked_indexed_main(Vertex input) : SV_Target {
-    load_draw(input);
-    uint2 pixel = indexed_pixel(input);
-    uint mask_alpha = alpha_mask_texture.Load(int3(pixel, 0));
-    if (mask_alpha == 0) discard;
-    uint index = index_texture.Load(int3(pixel, 0));
-    return alpha_mask_blend(palette_texture.Load(int3(index, 0, 0)), mask_alpha, input);
-}
-)";
 
 struct alignas(16) Geometry {
     float destination[4];
@@ -342,81 +30,6 @@ struct alignas(16) Geometry {
 };
 
 static_assert(sizeof(Geometry) == 112);
-
-// Compositor::WaterDraw. The game writes the tiles in list order, each row by row from the left, in place: a read of a
-// pixel written earlier in the same call sees the new value. Every written pixel p reads one pixel s(p) and stores
-// f_p(value) = clamp(value - dy_p, 0, 255). Functions clamp(x - a, low, high) stay of that form under composition, so
-// each pixel keeps (pointer, a, low, high) and a final flag that says whether the pointer's value is the one before the
-// call. water_order marks the write order, water_start resolves s(p) against it, and every water_jump pass composes a
-// pixel's function with that of the pixel it points to (pointer jumping): after ceil(log2(written pixels)) passes every
-// chain reaches a pixel that read a value from before the call, read here from a copy of the target. |a| >= 255 makes
-// the function constant, so a is kept saturated to -256..256 without changing it. Integer arithmetic throughout; the
-// divisions repeat the game's rounding toward zero, and its saturation table is clamp(value, 0, 255).
-constexpr char water_shader[] = R"(
-Buffer<int4> water_tiles : register(t0);
-Texture2D source_texture : register(t1);
-Texture2D<uint> height_texture : register(t2);
-Texture2D<uint> order_texture : register(t3);
-Texture2D<uint2> state_texture : register(t4);
-cbuffer Water : register(b0) {
-    int4 area;      // written pixels, surface coordinates (left, top, right, bottom)
-    int4 limit;     // clamp size of displaced reads
-    int4 output;    // render target origin in surface coordinates and its size
-};
-struct WaterVertex { float4 position : SV_Position; nointerpolation uint tile : TILE; };
-WaterVertex water_vertex(uint id : SV_VertexID) {
-    static const float2 corners[6] = {
-        float2(0, 0), float2(1, 0), float2(0, 1),
-        float2(0, 1), float2(1, 0), float2(1, 1)
-    };
-    WaterVertex result;
-    result.tile = id / 6;
-    int4 tile = water_tiles.Load(int(result.tile));
-    float2 pixel = lerp(float2(tile.xy), float2(tile.zw), corners[id % 6]) - float2(output.xy);
-    result.position = float4(pixel.x / output.z * 2 - 1, 1 - pixel.y / output.w * 2, 0, 1);
-    return result;
-}
-int2 surface_pixel(WaterVertex input) { return int2(input.position.xy) + output.xy; }
-uint write_order(WaterVertex input) {
-    int4 tile = water_tiles.Load(int(input.tile));
-    int2 pixel = surface_pixel(input);
-    return input.tile * 64 + uint(pixel.y - tile.y) * 8 + uint(pixel.x - tile.x) + 1;
-}
-uint water_order(WaterVertex input) : SV_Target { return write_order(input); }
-uint pack_function(int a, uint low, uint high, uint final) {
-    return uint(clamp(a, -256, 256) + 256) | (low << 10) | (high << 18) | (final << 26);
-}
-uint2 water_start(WaterVertex input) : SV_Target {
-    int2 pixel = surface_pixel(input);
-    int2 local = pixel - area.xy;
-    int height = int(height_texture.Load(int3(local, 0)));
-    int dx = int(height_texture.Load(int3(local.x + 1, local.y, 0))) - height;
-    int dy = int(height_texture.Load(int3(local.x, local.y + 1, 0))) - height;
-    int2 shift = int2(((dx + ((dx >> 31) & 3)) >> 2) * 2, (dy + ((dy >> 31) & 1)) >> 1);
-    int2 read = clamp(pixel + shift, int2(0, 0), limit.xy - 1);
-    uint read_order = all(read >= area.xy) && all(read < area.zw) ? order_texture.Load(int3(read - area.xy, 0)) : 0;
-    uint earlier = read_order != 0 && read_order < write_order(input) ? 1 : 0;
-    return uint2(uint(read.x) | (uint(read.y) << 16), pack_function(dy, 0, 255, 1 - earlier));
-}
-uint2 water_jump(WaterVertex input) : SV_Target {
-    uint2 state = state_texture.Load(int3(surface_pixel(input) - area.xy, 0));
-    if (state.y >> 26) return state;
-    int2 target = int2(state.x & 0xffff, state.x >> 16);
-    uint2 next = state_texture.Load(int3(target - area.xy, 0));
-    int a = int(state.y & 1023) - 256, next_a = int(next.y & 1023) - 256;
-    int low = int((state.y >> 10) & 255), high = int((state.y >> 18) & 255);
-    int next_low = int((next.y >> 10) & 255), next_high = int((next.y >> 18) & 255);
-    return uint2(next.x, pack_function(a + next_a, uint(clamp(next_low - a, low, high)),
-        uint(clamp(next_high - a, low, high)), next.y >> 26));
-}
-float4 water_finish(WaterVertex input) : SV_Target {
-    uint2 state = state_texture.Load(int3(surface_pixel(input) - area.xy, 0));
-    int2 read = int2(state.x & 0xffff, state.x >> 16);
-    int a = int(state.y & 1023) - 256;
-    int3 color = int3(round(source_texture.Load(int3(read, 0)).rgb * 255)) - a;
-    return float4(float3(clamp(color, int((state.y >> 10) & 255), int((state.y >> 18) & 255))) / 255, 0);
-}
-)";
 
 struct WaterConstants {
     std::int32_t area[4];
@@ -440,24 +53,6 @@ HRESULT Compositor::initialize(ID3D11Device* device) noexcept {
     renderer_state_context_ = nullptr;
     renderer_pixel_shader_ = nullptr;
     if (!device) return E_INVALIDARG;
-    ComPtr<ID3DBlob> vertex_code;
-    ComPtr<ID3DBlob> pixel_code;
-    ComPtr<ID3DBlob> keyed_pixel_code;
-    ComPtr<ID3DBlob> alpha_pixel_code;
-    ComPtr<ID3DBlob> multiply_pixel_code;
-    ComPtr<ID3DBlob> multiply_modulated_pixel_code;
-    ComPtr<ID3DBlob> multiply2_pixel_code;
-    ComPtr<ID3DBlob> fill_alpha_pixel_code;
-    ComPtr<ID3DBlob> additive_pixel_code;
-    ComPtr<ID3DBlob> additive_modulated_pixel_code;
-    ComPtr<ID3DBlob> indexed_code;
-    ComPtr<ID3DBlob> keyed_indexed_code;
-    ComPtr<ID3DBlob> alpha_indexed_code;
-    ComPtr<ID3DBlob> multiply_indexed_code;
-    ComPtr<ID3DBlob> multiply_modulated_indexed_code;
-    ComPtr<ID3DBlob> additive_indexed_code;
-    ComPtr<ID3DBlob> additive_modulated_indexed_code;
-    ComPtr<ID3DBlob> alpha_masked_indexed_code;
     ComPtr<ID3D11VertexShader> vertex_shader;
     ComPtr<ID3D11PixelShader> pixel_shader;
     ComPtr<ID3D11PixelShader> keyed_pixel_shader;
@@ -480,112 +75,58 @@ HRESULT Compositor::initialize(ID3D11Device* device) noexcept {
     ComPtr<ID3D11SamplerState> sampler_state;
     ComPtr<ID3D11SamplerState> present_sampler_state;
     ComPtr<ID3D11RasterizerState> rasterizer_state;
-    HRESULT result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "vertex_main", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vertex_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "keyed_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &keyed_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "alpha_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &alpha_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "multiply_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &multiply_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "multiply_modulated_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &multiply_modulated_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "multiply2_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &multiply2_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "fill_alpha_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &fill_alpha_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "additive_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &additive_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "additive_modulated_pixel_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &additive_modulated_pixel_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "keyed_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &keyed_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "alpha_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &alpha_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "multiply_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &multiply_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "multiply_modulated_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &multiply_modulated_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "additive_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &additive_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "additive_modulated_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &additive_modulated_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-        "alpha_masked_indexed_main", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &alpha_masked_indexed_code, nullptr);
-    if (FAILED(result)) return result;
-    result = device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(),
+    HRESULT result = device->CreateVertexShader(compositor_vertex_main, sizeof(compositor_vertex_main),
         nullptr, &vertex_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(indexed_code->GetBufferPointer(), indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_indexed_main, sizeof(compositor_indexed_main),
         nullptr, &indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(keyed_indexed_code->GetBufferPointer(), keyed_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_keyed_indexed_main, sizeof(compositor_keyed_indexed_main),
         nullptr, &keyed_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(alpha_indexed_code->GetBufferPointer(), alpha_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_alpha_indexed_main, sizeof(compositor_alpha_indexed_main),
         nullptr, &alpha_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(multiply_indexed_code->GetBufferPointer(), multiply_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_multiply_indexed_main, sizeof(compositor_multiply_indexed_main),
         nullptr, &multiply_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(multiply_modulated_indexed_code->GetBufferPointer(), multiply_modulated_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_multiply_modulated_indexed_main, sizeof(compositor_multiply_modulated_indexed_main),
         nullptr, &multiply_modulated_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(additive_indexed_code->GetBufferPointer(), additive_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_additive_indexed_main, sizeof(compositor_additive_indexed_main),
         nullptr, &additive_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(additive_modulated_indexed_code->GetBufferPointer(), additive_modulated_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_additive_modulated_indexed_main, sizeof(compositor_additive_modulated_indexed_main),
         nullptr, &additive_modulated_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(alpha_masked_indexed_code->GetBufferPointer(), alpha_masked_indexed_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_alpha_masked_indexed_main, sizeof(compositor_alpha_masked_indexed_main),
         nullptr, &alpha_masked_indexed_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_pixel_main, sizeof(compositor_pixel_main),
         nullptr, &pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(keyed_pixel_code->GetBufferPointer(), keyed_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_keyed_pixel_main, sizeof(compositor_keyed_pixel_main),
         nullptr, &keyed_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(alpha_pixel_code->GetBufferPointer(), alpha_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_alpha_pixel_main, sizeof(compositor_alpha_pixel_main),
         nullptr, &alpha_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(multiply_pixel_code->GetBufferPointer(), multiply_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_multiply_pixel_main, sizeof(compositor_multiply_pixel_main),
         nullptr, &multiply_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(multiply_modulated_pixel_code->GetBufferPointer(), multiply_modulated_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_multiply_modulated_pixel_main, sizeof(compositor_multiply_modulated_pixel_main),
         nullptr, &multiply_modulated_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(multiply2_pixel_code->GetBufferPointer(), multiply2_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_multiply2_pixel_main, sizeof(compositor_multiply2_pixel_main),
         nullptr, &multiply2_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(fill_alpha_pixel_code->GetBufferPointer(), fill_alpha_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_fill_alpha_pixel_main, sizeof(compositor_fill_alpha_pixel_main),
         nullptr, &fill_alpha_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(additive_pixel_code->GetBufferPointer(), additive_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_additive_pixel_main, sizeof(compositor_additive_pixel_main),
         nullptr, &additive_pixel_shader);
     if (FAILED(result)) return result;
-    result = device->CreatePixelShader(additive_modulated_pixel_code->GetBufferPointer(), additive_modulated_pixel_code->GetBufferSize(),
+    result = device->CreatePixelShader(compositor_additive_modulated_pixel_main, sizeof(compositor_additive_modulated_pixel_main),
         nullptr, &additive_modulated_pixel_shader);
     if (FAILED(result)) return result;
     // The instance attributes of vertex_main, laid out as Geometry.
@@ -603,7 +144,7 @@ HRESULT Compositor::initialize(ID3D11Device* device) noexcept {
         {"CLIP", 0, DXGI_FORMAT_R32G32B32A32_SINT, 0, offsetof(Geometry, clip), D3D11_INPUT_PER_INSTANCE_DATA, 1},
     };
     result = device->CreateInputLayout(instance_elements, static_cast<UINT>(std::size(instance_elements)),
-        vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), &input_layout);
+        compositor_vertex_main, sizeof(compositor_vertex_main), &input_layout);
     if (FAILED(result)) return result;
     D3D11_BUFFER_DESC buffer = {};
     D3D11_SAMPLER_DESC sampler = {};
@@ -622,24 +163,16 @@ HRESULT Compositor::initialize(ID3D11Device* device) noexcept {
     rasterizer.ScissorEnable = TRUE;
     result = device->CreateRasterizerState(&rasterizer, &rasterizer_state);
     if (FAILED(result)) return result;
-    ComPtr<ID3DBlob> water_vertex_code;
     ComPtr<ID3D11VertexShader> water_vertex_shader;
     ComPtr<ID3D11PixelShader> water_pixel_shaders[4];
     ComPtr<ID3D11BlendState> water_blend_state;
     ComPtr<ID3D11Buffer> water_constants;
-    result = D3DCompile(water_shader, sizeof(water_shader) - 1, nullptr, nullptr, nullptr,
-        "water_vertex", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &water_vertex_code, nullptr);
+    result = device->CreateVertexShader(water_vertex, sizeof(water_vertex), nullptr, &water_vertex_shader);
     if (FAILED(result)) return result;
-    result = device->CreateVertexShader(water_vertex_code->GetBufferPointer(), water_vertex_code->GetBufferSize(),
-        nullptr, &water_vertex_shader);
-    if (FAILED(result)) return result;
-    constexpr const char* water_entries[4] = {"water_order", "water_start", "water_jump", "water_finish"};
+    const struct { const BYTE* code; SIZE_T size; } water_pixel_code[4] = {{water_order, sizeof(water_order)},
+        {water_start, sizeof(water_start)}, {water_jump, sizeof(water_jump)}, {water_finish, sizeof(water_finish)}};
     for (int index = 0; index < 4; ++index) {
-        ComPtr<ID3DBlob> code;
-        result = D3DCompile(water_shader, sizeof(water_shader) - 1, nullptr, nullptr, nullptr,
-            water_entries[index], "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, nullptr);
-        if (FAILED(result)) return result;
-        result = device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr,
+        result = device->CreatePixelShader(water_pixel_code[index].code, water_pixel_code[index].size, nullptr,
             &water_pixel_shaders[index]);
         if (FAILED(result)) return result;
     }

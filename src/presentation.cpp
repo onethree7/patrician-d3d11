@@ -5,7 +5,7 @@
 #include <algorithm>
 #include <commctrl.h>
 #include <cstring>
-#include <d3dcompiler.h>
+#include "shaders/presentation_shaders.hpp"
 #include <cstdio>
 #include <dxgi1_5.h>
 
@@ -559,29 +559,6 @@ HRESULT Presentation::copy_region(ID3D11DeviceContext* context, ID3D11ShaderReso
 }
 
 namespace {
-// Over an enlarged window (dest: its output pixels; source: its game surface pixels), restores the output as it was
-// before any window was drawn (backdrop: the view, already filtered to the output) outside the window's shape
-// (memory_texture: window coverage) and outside its own place, where the view shows the window at native size. to_game
-// maps an output pixel center to the game surface: game = position * to_game.x - to_game.yz.
-constexpr char margin_shader[] = R"(
-Texture2D<float4> backdrop : register(t0);
-Texture2D<float4> shape : register(t1);
-cbuffer Margins : register(b0) { int4 dest; int4 source; float4 to_game; };
-float4 vertex_main(uint id : SV_VertexID) : SV_Position {
-    float2 corner = float2((id << 1) & 2, id & 2);
-    return float4(corner * float2(2, -2) + float2(-1, 1), 0, 1);
-}
-float4 pixel_main(float4 position : SV_Position) : SV_Target {
-    int2 pixel = int2(position.xy);
-    int2 size = source.zw - source.xy;
-    int2 texel = clamp(int2((float2(pixel - dest.xy) + 0.5) * float2(size) / float2(dest.zw - dest.xy)), int2(0, 0), size - 1);
-    if (shape.Load(int3(source.xy + texel, 0)).a > 0.5) discard;
-    float2 view = position.xy * to_game.x - to_game.yz;
-    if (all(view >= float2(source.xy)) && all(view < float2(source.zw))) discard;
-    return float4(backdrop.Load(int3(pixel, 0)).rgb, 1);
-}
-)";
-
 RECT pixel_rect(const Rect& rect) noexcept {
     return {static_cast<LONG>(rect.left), static_cast<LONG>(rect.top), static_cast<LONG>(rect.right),
         static_cast<LONG>(rect.bottom)};
@@ -641,15 +618,10 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
     ID3D11ShaderResourceView* coverage, const RECT& dest, const PresentRegion& window, const PresentRegion& view,
     const ScreenTransform& transform) noexcept {
     if (!margin_pixel_shader_) {
-        ComPtr<ID3DBlob> vertex_code, pixel_code;
-        HRESULT hr = D3DCompile(margin_shader, sizeof(margin_shader) - 1, nullptr, nullptr, nullptr, "vertex_main",
-            "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vertex_code, nullptr);
-        if (SUCCEEDED(hr)) hr = D3DCompile(margin_shader, sizeof(margin_shader) - 1, nullptr, nullptr, nullptr,
-            "pixel_main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &pixel_code, nullptr);
-        if (SUCCEEDED(hr)) hr = device_->CreateVertexShader(vertex_code->GetBufferPointer(),
-            vertex_code->GetBufferSize(), nullptr, &margin_vertex_shader_);
-        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(pixel_code->GetBufferPointer(),
-            pixel_code->GetBufferSize(), nullptr, &margin_pixel_shader_);
+        HRESULT hr = device_->CreateVertexShader(margin_vertex_main, sizeof(margin_vertex_main), nullptr,
+            &margin_vertex_shader_);
+        if (SUCCEEDED(hr)) hr = device_->CreatePixelShader(margin_pixel_main, sizeof(margin_pixel_main), nullptr,
+            &margin_pixel_shader_);
         D3D11_BUFFER_DESC buffer{};
         buffer.ByteWidth = 48;
         static_assert(sizeof(std::int32_t) * 8 + sizeof(float) * 4 == 48);
