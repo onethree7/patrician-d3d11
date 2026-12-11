@@ -1,6 +1,7 @@
 #include "presentation.hpp"
 
 #include <array>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -48,6 +49,38 @@ int main() {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 3;
     }
     if (config.max_fps || config.show_fps || !config.vsync) return 22;
+    // The messages are shown to the player when the game cannot start, so they are pinned word for word.
+    const std::pair<const char*, const char*> messages[] = {
+        {"[display]\nwidth=1920\nWIDTH=1920\nheight=1080\n", "high_res.ini line 3: duplicate setting WIDTH"},
+        {"[display]\nwidth 1920\nheight=1080\n", "high_res.ini line 2: expected key=value"},
+        {"[display]\nwidth=\nheight=1080\n", "high_res.ini line 2: width must be a positive integer"},
+        {"[display]\nwidth=1920\nheight=1080x\n", "high_res.ini line 3: height must be a positive integer"},
+        {"[display]\nwidth=1920\nheight=1080\nmode=fullscreen\n",
+            "high_res.ini line 4: mode must be windowed or borderless"},
+        {"[display]\nmode=windowed\nMode=windowed\n", "high_res.ini line 3: duplicate setting Mode"},
+        {"[display]\nupscaler=fsr\n", "high_res.ini line 2: upscaler must be present_sharp or nis"},
+        {"[display]\nupscaler=nis\nupscaler=nis\n", "high_res.ini line 3: duplicate setting upscaler"},
+        {"[display]\nnis_sharpness=101\n", "high_res.ini line 2: nis_sharpness must be 0 to 100"},
+        {"[display]\nnis_sharpness=5\nnis_sharpness=5\n", "high_res.ini line 3: duplicate setting nis_sharpness"},
+        {"[display]\nui_scale=3\n", "high_res.ini line 2: ui_scale must be 1, 1.25, 1.5, 1.75 or 2"},
+        {"[display]\nui_scale=2\nui_scale=2\n", "high_res.ini line 3: duplicate setting ui_scale"},
+        {"[display]\nshow_fps=3\n", "high_res.ini line 2: show_fps must be 0, 1 or 2"},
+        {"[display]\nshow_fps=1\nshow_fps=1\n", "high_res.ini line 3: duplicate setting show_fps"},
+        {"[display]\nvsync=2\n", "high_res.ini line 2: vsync must be 0 or 1"},
+        {"[display]\nVSYNC=0\nvsync=0\n", "high_res.ini line 3: duplicate setting vsync"},
+        {"[display]\nmax_fps=5\n", "high_res.ini line 2: max_fps must be 0 or 10 to 1000"},
+        {"[display]\nmax_fps=60\nmax_fps=60\n", "high_res.ini line 3: duplicate setting max_fps"},
+        {"[display]\nwidth=1920\nheight=1080\nextra=1\n", "high_res.ini line 4: unknown display setting 'extra'"},
+        {"[display]\nwidth=1920\n", "high_res.ini requires [display] width and height"},
+        {"[display]\nwidth=800\nheight=600\n", "high_res.ini sets the unsupported resolution 800x600; set [display] width "
+            "and height to 1280x1024, 1600x900, 1920x1080 or 2560x1440"},
+    };
+    for (const auto& [text, expected] : messages) {
+        if (!write(text) || sgl::display_config(GetDesktopWindow(), path, config, error) || error != expected) {
+            std::fprintf(stderr, "high_res.ini message: expected \"%s\", got \"%s\"\n", expected, error.c_str());
+            return 53;
+        }
+    }
     for (const auto& [text, expected] : std::array<std::pair<const char*, bool>, 2>{{
         {"[display]\nwidth=1920\nheight=1080\nvsync=0\n", false},
         {"[display]\nwidth=1920\nheight=1080\nvsync=1\n", true}}}) {
