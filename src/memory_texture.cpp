@@ -2105,8 +2105,7 @@ extern "C" void* __cdecl sgl_GetRectClipper() { return sgl_CreateClipper(); }
 extern "C" void* __cdecl sgl_SetActiveClipper(void* handle) {
     std::lock_guard<TexturesMutex> lock(textures_mutex);
     auto* previous = get_active_clipper();
-    if (!handle) active_clipper = default_clipper.get();
-    else if (handle == default_clipper.get()) active_clipper = default_clipper.get();
+    if (!handle || handle == default_clipper.get()) active_clipper = default_clipper.get();
     else {
         const auto found = clippers.find(handle);
         if (found == clippers.end()) sgl::unimplemented("sgl_SetActiveClipper object");
