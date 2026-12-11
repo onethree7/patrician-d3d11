@@ -669,6 +669,10 @@ HRESULT SurfaceRenderer::synchronize_to_cpu(void* id, DecodedImage& image) noexc
     return S_OK;
 }
 
+HRESULT SurfaceRenderer::device_removed_reason() const noexcept {
+    return device_ ? device_->GetDeviceRemovedReason() : S_OK;
+}
+
 bool SurfaceRenderer::gpu_holds_newer_pixels(void* id) const noexcept {
     const auto found = surfaces_.find(id);
     return found != surfaces_.end() && found->second.cpu_needs_readback && !found->second.cpu_needs_upload;

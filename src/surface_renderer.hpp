@@ -45,6 +45,8 @@ public:
     void mark_cpu_modified(void* id) noexcept;
     // True when the GPU copy of a surface is newer than its CPU pixels, so CPU access would need a readback.
     bool gpu_holds_newer_pixels(void* id) const noexcept;
+    // S_OK while the device works; after a driver reset or removal, why the device was lost.
+    HRESULT device_removed_reason() const noexcept;
     void mark_palette_modified(void* id) noexcept;
     void forget(void* id) noexcept;
     HRESULT open_screen(HWND window, const std::filesystem::path& config, std::string& error);

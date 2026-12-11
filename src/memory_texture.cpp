@@ -1680,13 +1680,14 @@ void draw_cursor_on(const sgl::GameCursorDraw& cursor, void* target, std::int32_
 }
 
 // Composes the frame, draws the cursor at the output position of the game's mouse position, and presents.
-bool present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::PresentFrame& frame,
+HRESULT present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::PresentFrame& frame,
     const sgl::PresentLayout& layout, const sgl::GameCursorDraw& cursor, const sgl::CoverageSource& coverage) {
-    if (FAILED(surface_renderer.compose(screen->display, textures.at(screen->display)->image, frame, &coverage)))
-        return false;
+    if (const HRESULT composed = surface_renderer.compose(screen->display, textures.at(screen->display)->image, frame,
+        &coverage); FAILED(composed)) return composed;
     // The mouse position is in logical screen coordinates; menus map their logical screen into the render surface.
     sgl::ScreenTransform logical_to_render;
-    if (!make_screen_transform(screen->display, textures.at(screen->display)->image, logical_to_render)) return false;
+    if (!make_screen_transform(screen->display, textures.at(screen->display)->image, logical_to_render))
+        return E_INVALIDARG;
     const auto mouse = logical_to_render.map(sgl::Rect{static_cast<float>(cursor.mouse_x),
         static_cast<float>(cursor.mouse_y), static_cast<float>(cursor.mouse_x), static_cast<float>(cursor.mouse_y)});
     float canvas_x = 0, canvas_y = 0;
@@ -1707,11 +1708,22 @@ bool present_with_cursor(std::unique_lock<TexturesMutex>& lock, const sgl::Prese
             draw_cursor_on(cursor, layer, cursor.arguments[1] + x - cursor.mouse_x, cursor.arguments[2] + y - cursor.mouse_y);
             lock.lock();
             const auto found = textures.find(layer);
-            if (found == textures.end() ||
-                FAILED(surface_renderer.copy_to_output(layer, found->second->image, region))) return false;
+            if (found == textures.end()) return E_UNEXPECTED;
+            if (const HRESULT copied = surface_renderer.copy_to_output(layer, found->second->image, region);
+                FAILED(copied)) return copied;
         }
     }
-    return SUCCEEDED(surface_renderer.present_composed());
+    return surface_renderer.present_composed();
+}
+
+// Stops at a frame that cannot be composed or presented, naming the failure and, after a driver reset or removal, the
+// device's removal reason.
+[[noreturn]] void stop_presenting(HRESULT result) noexcept {
+    char message[160];
+    std::snprintf(message, sizeof(message),
+        "sgl_SwapBuffer D3D11: presenting failed with 0x%08lX, device removed reason 0x%08lX",
+        static_cast<unsigned long>(result), static_cast<unsigned long>(surface_renderer.device_removed_reason()));
+    sgl::unimplemented(message);
 }
 }
 
@@ -1750,7 +1762,8 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
     view_redraw_clipper = nullptr;
     sgl::PresentLayout layout;
     if (cursor && cursor_over_output(frame, layout)) {
-        if (!present_with_cursor(lock, frame, layout, *cursor, coverage)) sgl::unimplemented("sgl_SwapBuffer D3D11");
+        if (const HRESULT presented = present_with_cursor(lock, frame, layout, *cursor, coverage); FAILED(presented))
+            stop_presenting(presented);
     } else {
         // The layout changed after the cursor draw was taken over: the cursor goes where the game would have put it.
         if (cursor) {
@@ -1759,8 +1772,8 @@ extern "C" int __cdecl sgl_SwapBuffer(std::uint32_t flags) {
             draw_cursor_on(*cursor, display, cursor->arguments[1], cursor->arguments[2]);
             lock.lock();
         }
-        if (FAILED(surface_renderer.present(screen->display, textures.at(screen->display)->image, frame, &coverage)))
-            sgl::unimplemented("sgl_SwapBuffer D3D11");
+        if (const HRESULT presented = surface_renderer.present(screen->display, textures.at(screen->display)->image, frame,
+            &coverage); FAILED(presented)) stop_presenting(presented);
     }
     sgl::set_mouse_input_layout(frame, surface_renderer.ui_scale());
     sgl::update_mouse_input_transform(static_cast<unsigned>(view_state.logical_width),
