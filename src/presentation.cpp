@@ -414,6 +414,18 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
     }
     ComPtr<IDXGISwapChain> chain;
     hr = factory->CreateSwapChain(device, &desc, &chain);
+    // Some D3D11 translation layers under Wine report tearing support but create no flip-model swap chain; the bitblt
+    // model needs neither, and frames then wait for the vertical blank or tear as the layer presents them.
+    if (FAILED(hr) && tearing_supported) {
+        // DIAG(fallback)
+        log_line("flip-model swap chain failed (0x%08lX); presenting with the bitblt model",
+            static_cast<unsigned long>(hr));
+        tearing_supported = FALSE;
+        desc.BufferCount = 1;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        desc.Flags = 0;
+        hr = factory->CreateSwapChain(device, &desc, &chain);
+    }
     if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
     ComPtr<ID3D11Texture2D> back_buffer;
     hr = chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer));

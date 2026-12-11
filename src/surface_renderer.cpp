@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <new>
 #include <stdexcept>
 #include <vector>
@@ -55,20 +56,70 @@ HRESULT as_bgra(const sgl::DecodedImage& image, std::vector<std::uint8_t>& conve
 
 namespace sgl {
 
+namespace {
+// Every request lists 11_0 to 10_0: the shaders need 10_0 and NIS 11_0, and some D3D11 translation layers under Wine
+// reject a request without a list.
+constexpr D3D_FEATURE_LEVEL device_levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+
+HRESULT create_device(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, ComPtr<ID3D11Device>& device,
+    ComPtr<ID3D11DeviceContext>& context) noexcept {
+    // The renderer records all its work on the game thread. With its worker thread, the NVIDIA driver grows the
+    // process heap by several MB a minute while the game plays, until the game's 2 GB address space runs out.
+    constexpr auto level_count = static_cast<UINT>(std::size(device_levels));
+    constexpr UINT flags = D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+    HRESULT result = D3D11CreateDevice(adapter, type, nullptr, flags, device_levels, level_count, D3D11_SDK_VERSION,
+        &device, nullptr, &context);
+    // A translation layer that does not know the flag may reject the request because of it.
+    if (result == E_INVALIDARG) {
+        result = D3D11CreateDevice(adapter, type, nullptr, 0, device_levels, level_count, D3D11_SDK_VERSION, &device,
+            nullptr, &context);
+    }
+    return result;
+}
+}
+
 HRESULT SurfaceRenderer::initialize() noexcept {
     if (device_) return S_OK;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
-    // The renderer records all its work on the game thread. With its worker thread, the NVIDIA driver grows the
-    // process heap by several MB a minute while the game plays, until the game's 2 GB address space runs out.
-    HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-        D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
-        &context);
-    if (FAILED(result)) {
-        // DIAG(startup): detail for the failure that sgl_InitHardware reports
-        log_line("D3D11CreateDevice (hardware) failed: 0x%08lX", static_cast<unsigned long>(result));
-        return result;
+    // A route counts when the compositor's shaders and states can be created on its device too; it leaves nothing
+    // behind when they cannot.
+    HRESULT result = E_FAIL;
+    const auto attempt = [&](IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, const char* route) {
+        device.Reset();
+        context.Reset();
+        result = create_device(adapter, type, device, context);
+        if (SUCCEEDED(result)) result = compositor_.initialize(device.Get());
+        if (FAILED(result)) {
+            // DIAG(fallback): the next route is tried; sgl_InitHardware reports when none is left
+            log_line("Direct3D 11 device (%s) failed: 0x%08lX", route, static_cast<unsigned long>(result));
+            return false;
+        }
+        return true;
+    };
+    // The default adapter first, as Windows drivers expect. Some translation layers under Wine map no default adapter,
+    // so every hardware adapter is then asked by itself, and WARP, the software rasterizer, comes last.
+    bool created = attempt(nullptr, D3D_DRIVER_TYPE_HARDWARE, "default adapter");
+    if (!created) {
+        ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+            ComPtr<IDXGIAdapter1> adapter;
+            for (UINT index = 0; !created && factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index) {
+                DXGI_ADAPTER_DESC1 desc{};
+                if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+                    created = attempt(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, "listed adapter");
+                adapter.Reset();
+            }
+        }
     }
+    if (!created && attempt(nullptr, D3D_DRIVER_TYPE_WARP, "WARP")) {
+        created = true;
+        // DIAG(startup)
+        report_startup_warning("creating the Direct3D 11 device", "No graphics adapter accepted a Direct3D 11 device "
+            "(feature level 10_0 or higher), so the renderer draws in software (WARP) and the game runs slowly. Update "
+            "the graphics driver; under Wine, check the D3D11 translation layer (DXVK, wined3d or D3DMetal).");
+    }
+    if (!created) return result;
     ComPtr<IDXGIDevice> dxgi_device;
     ComPtr<IDXGIAdapter> adapter;
     DXGI_ADAPTER_DESC adapter_desc{};
@@ -79,12 +130,6 @@ HRESULT SurfaceRenderer::initialize() noexcept {
         // DIAG(info)
         log_line("D3D11 device: %s (vendor 0x%04X, device 0x%04X), feature level 0x%X", name,
             adapter_desc.VendorId, adapter_desc.DeviceId, static_cast<unsigned>(device->GetFeatureLevel()));
-    }
-    result = compositor_.initialize(device.Get());
-    if (FAILED(result)) {
-        // DIAG(startup): detail for the failure that sgl_InitHardware reports
-        log_line("compositor initialization failed: 0x%08lX", static_cast<unsigned long>(result));
-        return result;
     }
     device_ = device;
     context_ = context;
