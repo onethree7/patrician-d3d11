@@ -368,10 +368,16 @@ void reserve_fast_forward_map_capacity(sgl::DecodedImage& image) {
     image.pixels.reserve(2560u * 1440u * sgl::bytes_per_pixel(sgl::ImageFormat::Bgra32));
 }
 
-void* register_texture(std::unique_ptr<Texture> texture) {
+// Returns null, releasing the texture, when the registry cannot store it: the exports return that to the game instead
+// of letting the allocation failure escape into it.
+void* register_texture(std::unique_ptr<Texture> texture) noexcept {
     void* handle = texture->header.data();
     std::lock_guard<TexturesMutex> lock(textures_mutex);
-    textures.emplace(handle, std::move(texture));
+    try {
+        textures.emplace(handle, std::move(texture));
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
     return handle;
 }
 
