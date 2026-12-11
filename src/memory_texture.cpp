@@ -368,6 +368,17 @@ void reserve_fast_forward_map_capacity(sgl::DecodedImage& image) {
     image.pixels.reserve(2560u * 1440u * sgl::bytes_per_pixel(sgl::ImageFormat::Bgra32));
 }
 
+// Decodes a texture resource (pixels) or reads its layout only, for the given game size: the fast-forward map is its
+// wide version where the size has one, anything else is AIM's result for the archive bytes. AIM gets a copy of the
+// bytes, so encoded stays as read for a later decode.
+HRESULT decode_texture_resource(const char* name, const std::vector<std::uint8_t>& encoded, sgl::ImageDecoder& decoder,
+    sgl::DisplaySize size, bool pixels, sgl::DecodedImage& image) {
+    if (decode_wide_fast_forward_map(name, decoder, size, pixels, image)) return S_OK;
+    image = {};
+    auto input = encoded;
+    return pixels ? decoder.decode(name, input, image) : decoder.inspect(name, input, image);
+}
+
 // Returns null, releasing the texture, when the registry cannot store it: the exports return that to the game instead
 // of letting the allocation failure escape into it.
 void* register_texture(std::unique_ptr<Texture> texture) noexcept {
@@ -422,15 +433,8 @@ extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t f
         if (FAILED(archive.read(archive_handle, name, texture->encoded))) return nullptr;
         texture->name = name;
         const bool load_pixels = (flags & 0x00010040u) != 0;
-        const bool replaced_map = decode_wide_fast_forward_map(name, decoder,
-            sgl::current_game_resolution(), load_pixels, texture->image);
-        HRESULT result = S_OK;
-        if (!replaced_map) {
-            texture->image = {};
-            auto decoder_input = texture->encoded;
-            result = load_pixels ? decoder.decode(name, decoder_input, texture->image)
-                : decoder.inspect(name, decoder_input, texture->image);
-        }
+        const HRESULT result = decode_texture_resource(name, texture->encoded, decoder, sgl::current_game_resolution(),
+            load_pixels, texture->image);
         if (FAILED(result)) {
             char message[512];
             std::snprintf(message, sizeof(message),
@@ -547,14 +551,8 @@ static int lock_texture(Texture& texture, LockOutput* output, int flags, bool ex
             sgl::ImageDecoder decoder;
             if (FAILED(decoder.initialize(directory / L"AIM.dll"))) sgl::unimplemented("sgl_LockTexture dependencies");
             sgl::DecodedImage decoded;
-            const bool replaced_map = decode_wide_fast_forward_map(texture.name.c_str(), decoder,
+            const HRESULT result = decode_texture_resource(texture.name.c_str(), texture.encoded, decoder,
                 sgl::current_game_resolution(), true, decoded);
-            HRESULT result = S_OK;
-            if (!replaced_map) {
-                decoded = {};
-                auto decoder_input = texture.encoded;
-                result = decoder.decode(texture.name.c_str(), decoder_input, decoded);
-            }
             if (result == E_NOTIMPL) {
                 char message[512];
                 std::snprintf(message, sizeof(message), "sgl_LockTexture format: resource=%s layout=%u,%u,%u",
@@ -686,15 +684,8 @@ bool stage_resolution_textures(sgl::DisplaySize size,
                 return false;
             sgl::DecodedImage image;
             const bool pixels = !texture.image.pixels.empty();
-            bool replaced_map = map_texture && decode_wide_fast_forward_map(
-                texture.name.c_str(), decoder, size, pixels, image);
-            HRESULT decoded = S_OK;
-            if (!replaced_map) {
-                image = {};
-                auto encoded = texture.encoded;
-                decoded = pixels ? decoder.decode(texture.name.c_str(), encoded, image)
-                    : decoder.inspect(texture.name.c_str(), encoded, image);
-            }
+            const HRESULT decoded = decode_texture_resource(texture.name.c_str(), texture.encoded, decoder, size, pixels,
+                image);
             if (FAILED(decoded) || FAILED(normalize_loaded_image(image))) return false;
             if (chrome_texture) sgl::adapt_game_chrome(texture.name.c_str(), image, size);
             if (image.width > UINT16_MAX || image.height > UINT16_MAX) return false;
