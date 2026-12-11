@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #ifdef P3_RENDERDOC_CAPTURE
 #include "renderdoc_app.h"
 #endif
@@ -19,13 +21,24 @@ int main(int argc, char** argv) {
     if (!get_api || get_api(eRENDERDOC_API_Version_1_6_0, reinterpret_cast<void**>(&api)) != 1) return 22;
     api->SetCaptureFilePathTemplate(argv[2]);
 #else
-    (void)argc;
-    (void)argv;
+    // "warp" runs the same checks on WARP limited to feature level 10_1, the lowest device the renderer accepts from
+    // a translation layer or a software fallback.
+    const bool warp = argc == 2 && std::strcmp(argv[1], "warp") == 0;
+    if (argc != 1 && !warp) return 20;
 #endif
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
+#ifdef P3_RENDERDOC_CAPTURE
     HRESULT result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
         nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+#else
+    constexpr D3D_FEATURE_LEVEL warp_levels[] = {D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0};
+    HRESULT result = warp
+        ? D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, warp_levels,
+              static_cast<UINT>(std::size(warp_levels)), D3D11_SDK_VERSION, &device, nullptr, &context)
+        : D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+              nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context);
+#endif
     if (FAILED(result)) return 1;
 #ifdef P3_RENDERDOC_CAPTURE
     api->StartFrameCapture(device.Get(), nullptr);

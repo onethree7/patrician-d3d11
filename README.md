@@ -90,6 +90,10 @@ The original menus keep their proportions. Choose a widescreen resolution in the
 
 Move the modloader’s `high_res.dll` out of `mods` before starting the game. The `shipyard-details`, `town-hall-details`, and `debug-nav` mods are also incompatible with this renderer.
 
+**Does it run on Linux or macOS with Wine?**
+
+The renderer is made for Windows and has not been tested under Wine yet. It needs only Direct3D 11 from Wine, through DXVK or Wine’s own wined3d, and no `d3dcompiler_47.dll`. *Patrician III* is a 32-bit game, so Wine must run 32-bit Windows programs; on current macOS that means CrossOver or Wine in its new WoW64 mode. If no graphics adapter provides a Direct3D 11 device, the renderer draws in software (WARP) where Wine offers it. The game then runs slowly, and a notice says so at startup.
+
 **The game crashed or something looks wrong. How do I report it?**
 
 [Open an issue](https://github.com/onethree7/patrician-d3d11/issues) and start with what you were doing when it happened. If an error window appeared, include its title and exact message. For a drawing problem, a screenshot is especially helpful.

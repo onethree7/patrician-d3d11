@@ -44,4 +44,7 @@ const unselectedDraw = spawnSync(probe, [library, 'unsupported_draw', 'unused'],
 assert.equal(unselectedDraw.status, 5, `Draw without a source returned ${unselectedDraw.status}: ${unselectedDraw.stderr}`);
 const oversize = spawnSync(probe, [library, 'oversize_create', 'unused'], {encoding: 'utf8'});
 assert.equal(oversize.status, 0, `Oversize texture returned ${oversize.status}`);
-console.log('All 180 exports resolve; archive, blend, solid-rectangle and clip state, nine no-op contracts and explicit unimplemented failures match.');
+// The shaders are compiled with the build; the renderer must load without any d3dcompiler DLL.
+const compiler = spawnSync(probe, [library, 'no_import', 'd3dcompiler'], {encoding: 'utf8'});
+assert.equal(compiler.status, 0, `The renderer imports a d3dcompiler DLL (${compiler.status})`);
+console.log('All 180 exports resolve; archive, blend, solid-rectangle and clip state, nine no-op contracts and explicit unimplemented failures match; no shader compiler is imported.');

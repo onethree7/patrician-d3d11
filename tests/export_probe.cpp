@@ -163,6 +163,28 @@ int main(int argc, char** argv) {
         if (!init) return 4;
         return init() == 0 ? 0 : 10;
     }
+    if (std::strcmp(argv[2], "no_import") == 0 && argc == 4) {
+        // Fails when the library imports, directly or delay-loaded, a DLL whose name starts with argv[3]: such a DLL
+        // missing (as d3dcompiler_47.dll is in some Wine prefixes) would keep the renderer from loading at all.
+        const auto* base = reinterpret_cast<const unsigned char*>(module);
+        const auto* headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(
+            base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+        const auto& directories = headers->OptionalHeader.DataDirectory;
+        const std::size_t prefix = std::strlen(argv[3]);
+        const auto matches = [&](DWORD name) {
+            return _strnicmp(reinterpret_cast<const char*>(base + name), argv[3], prefix) == 0;
+        };
+        if (const DWORD imports = directories[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress) {
+            for (auto* entry = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + imports); entry->Name; ++entry)
+                if (matches(entry->Name)) return 19;
+        }
+        if (const DWORD delayed = directories[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress) {
+            const auto* entry = reinterpret_cast<const IMAGE_DELAYLOAD_DESCRIPTOR*>(base + delayed);
+            for (; entry->DllNameRVA; ++entry)
+                if (matches(entry->DllNameRVA)) return 19;
+        }
+        return 0;
+    }
     if (std::strcmp(argv[2], "oversize_create") == 0 && argc == 4) {
         const auto create = reinterpret_cast<void* (__cdecl*)(std::uint16_t, std::uint16_t, std::uint32_t)>(GetProcAddress(module, "sgl_CreateMemoryTexture"));
         if (!create) return 4;
