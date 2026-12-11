@@ -1,115 +1,140 @@
-# Patrician III Widescreen Renderer
+# Patrician III HD
 
-Play in widescreen up to **2560×1440** on Windows. For the GOG and Steam editions of *Patrician III*.
+**A native Direct3D 11 renderer for *Patrician III*.** It replaces the game's own graphics library, so the city and sea are drawn at full resolution. Nothing is stretched, and the executable stays untouched.
 
-**[Download the beta](https://github.com/onethree7/patrician-d3d11/releases)** · [Install](#install) · [Settings](#settings) · [Update or uninstall](#update-or-uninstall) · [Help](#help)
+**[Download the beta](https://github.com/onethree7/patrician-d3d11/releases)** · [Features](#features) · [Install](#install) · [Settings](#settings) · [Help](#help)
 
 ![Gdańsk in Patrician III at 2560×1440](docs/images/gdansk-2560x1440.jpg)
 
-*Gdańsk at 2560×1440.* Play in a borderless or resizable window and go beyond the original 50 FPS limit. Some scenes in this beta may still show drawing errors or crashes.
+<sub>Gdańsk at 2560×1440. GOG and Steam editions, Windows.</sub>
 
-## Install
+## Not a wrapper
 
-1. **Download the ZIP.** On the [Releases page](https://github.com/onethree7/patrician-d3d11/releases), choose `Patrician3-D3D11.zip` under **Assets**.
+DirectDraw wrappers sit under the original renderer and scale its finished 1280×1024 image to your screen. This project replaces that renderer instead: `ddraw_Dll.dll` with all 180 original SGL entry points, drawn through Direct3D 11.
 
-2. **Back up the original.** Open the folder containing `Patrician3.exe` and copy `ddraw_Dll.dll` somewhere safe.
+| | Original game | DirectDraw wrapper | **This renderer** |
+|---|:---:|:---:|:---:|
+| City and sea drawn at your resolution | ✗ | ✗ scaled image | **✓ up to 2560×1440** |
+| More of the city and the Baltic on screen | ✗ | ✗ | **✓** |
+| Larger interface over a sharp native world | ✗ | ✗ | **✓** |
+| Beyond the 50 FPS limit | ✗ | ✗ | **✓** |
+| NVIDIA Image Scaling for lower resolutions | ✗ | – | **✓** |
+| One DLL for GOG, Steam and P3Modding | – | – | **✓** |
+| Executable on disk unchanged | – | ✓ | **✓** |
 
-3. **Extract the ZIP** into that game folder and allow Windows to replace the DLL. You should see `high_res.ini` and `renderer-assets` beside `Patrician3.exe`.
+## Features
 
-<details>
-<summary>Using the P3Modding modloader?</summary>
+- **Native widescreen**: 1600×900, 1920×1080 or 2560×1440, picked in the game options
+- **Interface scaling**: sidebar, top bar and game windows up to 2× while the world stays at native resolution
+- **Uncapped frame rate**: any limit from 10 to 1000 FPS, or none, with optional VSync and tearing support
+- **Borderless or resizable window**
+- **NVIDIA Image Scaling** when a lower game resolution fills a larger screen
+- **FPS and frame-time overlay**
+- **Drop-in**: GOG, Steam and the P3Modding modloader, one DLL, no exe patch
+- **Tested against the original library**: rendering comparisons in the test suite
 
-Before launching, move the modloader’s `high_res.dll` out of the `mods` folder. The modloader still loads the file if you rename it there.
+## Interface scaling
 
-</details>
-
-Start the game and choose your resolution in the game options. The main menu stays centred. Enter a city to see the wider view.
-
-## Settings
-
-**For resolution changes, use the in-game options.** Choose **1280×1024**, **1600×900**, **1920×1080**, or **2560×1440**. The game saves your choice for the next launch.
-
-For window and frame-rate settings, open `high_res.ini` in the game folder with Notepad. Under `[display]`, edit the setting you want to change or add it if it is missing, then save the file.
-
-| What you want | What to put in `high_res.ini` |
-|---|---|
-| Fill the screen with a borderless window (default) | `mode=borderless` |
-| Use a window you can move and resize | `mode=windowed` |
-| Remove the frame-rate limit | `max_fps=0` |
-| Wait for the screen refresh on every frame (default) | `vsync=1` |
-| Don't wait for the screen refresh, so only `max_fps` limits the frame rate | `vsync=0` |
-| Show FPS in the top-left corner | `show_fps=1` |
-| Show detailed frame statistics | `show_fps=2` |
-| Hide the frame counter | `show_fps=0` |
-| Use NVIDIA Image Scaling when the game image is enlarged (default) | `upscaler=nis` |
-| Set NIS sharpness, from 0 to 100 (default 5) | `nis_sharpness=5` |
-| Use the previous presentation filter | `upscaler=present_sharp` |
-| Show the sidebar, top bar and game windows larger ([details](#interface-scaling)) | `ui_scale=1.5` |
-
-If `nis_sharpness` is omitted, the renderer uses 5. NIS scales the finished game image when it is enlarged by up to 2×, for example when running the game at 1920×1080 on a 2560×1440 display in borderless mode. The 1080p setting shows the smaller game view enlarged to the screen. At native display size, when shrinking, or above 2× enlargement, the renderer uses PresentSharp instead. If NIS cannot initialize or scale the image, the renderer logs the error to Windows debug output and falls back to PresentSharp. `nis_sharpness=0` still uses NIS scaling but adds no sharpening. Restart the game after changing either NIS setting.
-
-You can set a frame-rate limit between `10` and `1000`. If the `max_fps` line is missing, the game uses its original 50 FPS limit. With `vsync=0` and `max_fps=0` nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Actual variable refresh depends on the display and system settings.
-
-### Interface scaling
-
-With `ui_scale` above 1, the sidebar, the top bar and the game windows (building pictures, letters, notifications) are enlarged, while the city and sea views stay at native resolution. Tooltips and ticker texts stay at native size.
-
-| Game resolution | `ui_scale` values | Interface at the largest value looks like |
-|---|---|---|
-| 1280×1024 | 1 only | – |
-| 1600×900 | 1, 1.25, 1.5 | 1067×600 |
-| 1920×1080 | 1, 1.25, 1.5, 1.75 | 1097×617 |
-| 2560×1440 | 1, 1.25, 1.5, 1.75, 2 | 1280×720 |
-
-A value the resolution does not support keeps the normal interface, as does the default `ui_scale=1`.
+A 1440p world with an interface the size of 720p. The views stay sharp, and the buttons and letters stay readable.
 
 | [![Aalborg at 2560×1440 with ui_scale=1.5](docs/images/ui-scale/01-aalborg-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/01-aalborg-ui-scale-1.5.jpg) | [![Sea battle at 2560×1440 with ui_scale=1.75](docs/images/ui-scale/02-sea-battle-ui-scale-1.75-thumb.jpg)](docs/images/ui-scale/02-sea-battle-ui-scale-1.75.jpg) | [![Rostock shipyard at 1920×1080 with ui_scale=1.5](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5.jpg) |
 |:---:|:---:|:---:|
 | Aalborg, 2560×1440, `ui_scale=1.5` | Sea battle, 2560×1440, `ui_scale=1.75` | Rostock shipyard, 1920×1080, `ui_scale=1.5` |
 
-## Update or uninstall
+## Install
 
-**To update**, close the game and extract the new release ZIP into the same game folder. Keep the backup of your original `ddraw_Dll.dll`. If you’ve changed `high_res.ini`, save a copy before extracting so you can reapply your settings.
+1. **Download** `Patrician3-D3D11.zip` from [Releases](https://github.com/onethree7/patrician-d3d11/releases).
+2. **Back up** `ddraw_Dll.dll` from the folder containing `Patrician3.exe`.
+3. **Extract** the ZIP into that folder and let Windows replace the DLL.
+
+Start the game, choose a resolution in the options and enter a city. That's it. Everything below is optional.
+
+> [!NOTE]
+> **P3Modding modloader:** move `high_res.dll` out of the `mods` folder (renaming it is not enough). `shipyard-details`, `town-hall-details` and `debug-nav` are also incompatible.
+
+## Settings
+
+Resolution is set in the game options. Everything else lives in `high_res.ini` under `[display]`.
+
+| Setting | Values | Default |
+|---|---|---|
+| `mode` | `borderless` · `windowed` | `borderless` |
+| `max_fps` | `0` = unlimited · `10`–`1000` | 50 (original) |
+| `vsync` | `1` on · `0` off | `1` |
+| `show_fps` | `0` off · `1` FPS · `2` detailed | `0` |
+| `ui_scale` | `1` · `1.25` · `1.5` · `1.75` · `2` | `1` |
+| `upscaler` | `nis` · `present_sharp` | `nis` |
+| `nis_sharpness` | `0`–`100` | `5` |
 
 <details>
-<summary>Updating from 0.2.x?</summary>
+<summary>How <code>ui_scale</code> depends on resolution</summary>
 
-You can delete the old `wqhd-side-fill` folder inside `renderer-assets`. Keep `renderer-assets` itself. The renderer still uses its `fast-forward-map` folder.
+| Game resolution | Allowed values | Interface at the largest value |
+|---|---|---|
+| 1280×1024 | 1 | – |
+| 1600×900 | up to 1.5 | 1067×600 |
+| 1920×1080 | up to 1.75 | 1097×617 |
+| 2560×1440 | up to 2 | 1280×720 |
+
+An unsupported value keeps the normal interface. Tooltips and ticker texts stay at native size.
 
 </details>
 
-**To uninstall**, close the game and copy your backed-up original `ddraw_Dll.dll` back into the game folder. Allow Windows to replace the renderer’s DLL.
+<details>
+<summary>Frame rate, VSync and upscaling in detail</summary>
+
+- With `vsync=0` and `max_fps=0`, nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Variable refresh depends on your display and system settings.
+- NIS runs when the game image is enlarged by up to 2×, for example 1920×1080 in borderless mode on a 2560×1440 display. That shows the 1080p view enlarged, not the wider 1440p view. At native size, when shrinking, or above 2×, PresentSharp is used.
+- If NIS cannot start, the renderer logs the error and falls back to PresentSharp. `nis_sharpness=0` keeps NIS scaling without sharpening. Restart the game after changing either NIS setting.
+
+</details>
+
+## Update or uninstall
+
+**Update:** close the game, save your `high_res.ini` if you changed it, and extract the new ZIP over the old files.
+
+**Uninstall:** copy your backed-up `ddraw_Dll.dll` back into the game folder.
+
+<details>
+<summary>Updating from 0.2.x</summary>
+
+You can delete `renderer-assets\wqhd-side-fill`. Keep `renderer-assets` itself, because the renderer still uses its `fast-forward-map` folder.
+
+</details>
 
 ## Help
 
-**The main menu still has black bars. Is widescreen working?**
+<details>
+<summary>The main menu still has black bars. Is widescreen working?</summary>
 
-The original menus keep their proportions. Choose a widescreen resolution in the game options, then enter a city. The city view, top bar, and side panels use the full width.
+Yes. The original menus keep their proportions. Enter a city: the view, top bar and side panels use the full width.
 
-**I use the P3Modding modloader. Which mods conflict?**
-
-Move the modloader’s `high_res.dll` out of `mods` before starting the game. The `shipyard-details`, `town-hall-details`, and `debug-nav` mods are also incompatible with this renderer.
-
-**Does it run on Linux or macOS with Wine?**
-
-The renderer is made for Windows and has not been tested under Wine yet. It needs only Direct3D 11 from Wine, through DXVK or Wine’s own wined3d, and no `d3dcompiler_47.dll`. *Patrician III* is a 32-bit game, so Wine must run 32-bit Windows programs; on current macOS that means CrossOver or Wine in its new WoW64 mode. If no graphics adapter provides a Direct3D 11 device, the renderer draws in software (WARP) where Wine offers it. The game then runs slowly, and a notice says so at startup.
-
-**The game crashed or something looks wrong. How do I report it?**
-
-[Open an issue](https://github.com/onethree7/patrician-d3d11/issues) and start with what you were doing when it happened. If an error window appeared, include its title and exact message. For a drawing problem, a screenshot is especially helpful.
-
-Attach `patrician-d3d11.log` from the game folder. The renderer writes it on every start and replaces it on the next one, so copy it before starting the game again. If the game folder is not writable, the log is in your `%TEMP%` folder instead; error windows show its exact path.
-
-Include your game edition, renderer version, graphics card, screen resolution, and `high_res.ini` if available. Mention whether you use the modloader. If the problem happens every time you load a particular save, attaching it makes the problem easier to reproduce.
-
-## For developers
-
-The renderer replaces `ddraw_Dll.dll`, the game’s graphics library. It exposes the original 180 SGL entry points and draws through Direct3D 11. Widescreen support adjusts the game’s resolution handling in memory. The executable on disk stays unchanged.
+</details>
 
 <details>
-<summary><strong>Build and run the tests</strong></summary>
+<summary>Does it run on Linux or macOS with Wine?</summary>
 
-You’ll need Windows, Visual Studio 2022 with the C++ desktop workload, x86 tools and a Windows SDK, CMake 3.25 or newer, and Node.js.
+Not tested yet. The renderer needs only Direct3D 11 from Wine (DXVK or wined3d) and no `d3dcompiler_47.dll`. *Patrician III* is 32-bit, so on current macOS that means CrossOver or Wine in its new WoW64 mode. Without a Direct3D 11 device the renderer falls back to software (WARP) where available. The game then runs slowly, and a notice says so at startup.
+
+</details>
+
+<details>
+<summary>The game crashed or something looks wrong</summary>
+
+[Open an issue](https://github.com/onethree7/patrician-d3d11/issues) with what you were doing, the exact text of any error window, and a screenshot for drawing problems.
+
+Attach `patrician-d3d11.log` from the game folder (or `%TEMP%` if that folder is not writable). It is replaced on every start, so copy it first. Also include your game edition, renderer version, graphics card, screen resolution, `high_res.ini`, and whether you use the modloader. A save that reproduces the problem helps a lot.
+
+</details>
+
+## Building from source
+
+The renderer replaces `ddraw_Dll.dll`, exposes the original 180 SGL entry points and draws through Direct3D 11. Widescreen support adjusts the game's resolution handling in memory, so the executable on disk stays unchanged.
+
+<details>
+<summary>Build and run the tests</summary>
+
+Requirements: Windows, Visual Studio 2022 with the C++ desktop workload (x86 tools and a Windows SDK), CMake 3.25+, Node.js.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A Win32
@@ -117,9 +142,9 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The build produces `build\Release\ddraw_Dll.dll`. For a local installation, copy the DLL into the game folder and the contents of `assets\` into `renderer-assets\`.
+Output: `build\Release\ddraw_Dll.dll`. For a local install, copy it into the game folder and the contents of `assets\` into `renderer-assets\`.
 
-The unit tests and the export check run without game files. To compare rendering against the original library, configure with a game folder containing the original `ddraw_Dll.dll`, `AIM.dll`, `archiver.dll`, and `p2arch0_eng.cpr`. CTest then also runs the comparisons (labelled `original`, they need PowerShell 7):
+Unit tests and the export check need no game files. To compare rendering against the original library, point CMake at a game folder containing the original `ddraw_Dll.dll`, `AIM.dll`, `archiver.dll` and `p2arch0_eng.cpr` (the comparisons are labelled `original` and need PowerShell 7):
 
 ```powershell
 cmake -S . -B build -DP3_REFERENCE_DIRECTORY="<game folder>"
@@ -130,6 +155,6 @@ ctest --test-dir build -C Release -L original --output-on-failure
 
 ## License
 
-The project source code is licensed under the [Apache License 2.0](LICENSE). The NVIDIA Image Scaling SDK files in `third_party/nis` use the [MIT license](third_party/nis/LICENSE); include that notice when distributing a renderer binary.
+Source code: [Apache License 2.0](LICENSE). NVIDIA Image Scaling SDK files in `third_party/nis`: [MIT](third_party/nis/LICENSE). Include that notice when distributing a renderer binary.
 
 The fast-forward maps in `assets\` are derived from the *Patrician III* map and are excluded from that license. *Patrician III* is a trademark of its respective owners. This project is independent of them.
