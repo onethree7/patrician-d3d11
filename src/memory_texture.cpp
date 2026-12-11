@@ -55,6 +55,25 @@ struct LockOutput {
     std::uint32_t width, height, pitch;
 };
 enum class LockIntent { CpuPixels, GpuResource };
+// Fields of the texture header the game reads directly (research/sgl-original/CONTRACT.md); a handle points at it.
+constexpr std::size_t header_color_key = 0x08;
+constexpr std::size_t header_pixels = 0x18;
+constexpr std::size_t header_palette = 0x1c;
+constexpr std::size_t header_width = 0x20;  // 16 bits, as the height
+constexpr std::size_t header_height = 0x22;
+// Bytes per pixel, stored in both bytes.
+constexpr std::size_t header_pixel_size = 0x24;
+constexpr std::size_t header_pixel_size_copy = 0x25;
+constexpr std::size_t header_pitch = 0x28;
+// 32-bit flags; their top byte is the blend state byte.
+constexpr std::size_t header_flags = 0x34;
+constexpr std::size_t header_blend = 0x37;
+static_assert(header_flags + sizeof(std::uint32_t) <= sizeof(Texture::header));
+// Load flags that decode the pixels at once instead of only reading the layout.
+constexpr std::uint32_t flags_decode_pixels = 0x00010040u;
+// Color flags; a texture is color-keyed when all three are set.
+constexpr std::uint32_t flags_color_key = 7u;
+constexpr std::uint32_t flag_indexed = 0x20u;
 // The game calls the draw and clip exports tens of thousands of times per frame from one thread. Under WOW64 an SRW
 // lock adds lock-ownership bookkeeping to every acquire and release that costs more than the exports themselves, so the
 // exports use a plain spin lock: one interlocked exchange uncontended, yielding and then sleeping when another thread
@@ -432,14 +451,14 @@ extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t f
         void* archive_handle = sgl::active_archive();
         if (FAILED(archive.read(archive_handle, name, texture->encoded))) return nullptr;
         texture->name = name;
-        const bool load_pixels = (flags & 0x00010040u) != 0;
+        const bool load_pixels = (flags & flags_decode_pixels) != 0;
         const HRESULT result = decode_texture_resource(name, texture->encoded, decoder, sgl::current_game_resolution(),
             load_pixels, texture->image);
         if (FAILED(result)) {
             char message[512];
             std::snprintf(message, sizeof(message),
                 "SGL texture load failed: AIM %s, resource=%s flags=0x%08lx bytes=%zu layout=%u,%u,%u hr=0x%08lx\n",
-                (flags & 0x00010040u) != 0 ? "decode" : "inspect", name,
+                (flags & flags_decode_pixels) != 0 ? "decode" : "inspect", name,
                 static_cast<unsigned long>(flags), texture->encoded.size(), decoder.last_layout()[0],
                 decoder.last_layout()[1], decoder.last_layout()[2], static_cast<unsigned long>(result));
             // DIAG(fallback)
@@ -459,21 +478,21 @@ extern "C" void* __cdecl sgl_LoadMemoryTexture(const char* name, std::uint32_t f
         const auto height = static_cast<std::uint16_t>(image.height);
         const bool indexed = image.format == sgl::ImageFormat::Indexed8;
         texture->key = sgl::color_key() & 0x00ffffff;
-        texture->keyed = (flags & 7u) == 7u;
-        if ((flags & 0x00010040u) != 0) {
-            set_field(*texture, 0x18, image.pixels.data());
-            if (!image.palette.empty()) set_field(*texture, 0x1c, image.palette.data());
+        texture->keyed = (flags & flags_color_key) == flags_color_key;
+        if ((flags & flags_decode_pixels) != 0) {
+            set_field(*texture, header_pixels, image.pixels.data());
+            if (!image.palette.empty()) set_field(*texture, header_palette, image.palette.data());
         }
-        set_field(*texture, 0x08, texture->key);
-        set_field(*texture, 0x20, width);
-        set_field(*texture, 0x22, height);
-        set_field(*texture, 0x24, static_cast<std::uint8_t>(sgl::bytes_per_pixel(image.format)));
-        set_field(*texture, 0x25, static_cast<std::uint8_t>(sgl::bytes_per_pixel(image.format)));
-        set_field(*texture, 0x28, image.pitch);
-        const auto texture_flags = flags | (indexed ? 0x20u : 0u);
-        set_field(*texture, 0x34, texture_flags);
-        if (texture->header[0x37] == 0 && (texture_flags & 1u) != 0)
-            set_field(*texture, 0x37, std::uint8_t{1});
+        set_field(*texture, header_color_key, texture->key);
+        set_field(*texture, header_width, width);
+        set_field(*texture, header_height, height);
+        set_field(*texture, header_pixel_size, static_cast<std::uint8_t>(sgl::bytes_per_pixel(image.format)));
+        set_field(*texture, header_pixel_size_copy, static_cast<std::uint8_t>(sgl::bytes_per_pixel(image.format)));
+        set_field(*texture, header_pitch, image.pitch);
+        const auto texture_flags = flags | (indexed ? flag_indexed : 0u);
+        set_field(*texture, header_flags, texture_flags);
+        if (texture->header[header_blend] == 0 && (texture_flags & 1u) != 0)
+            set_field(*texture, header_blend, std::uint8_t{1});
         return register_texture(std::move(texture));
     } catch (const std::bad_alloc&) {
         return nullptr;
@@ -497,7 +516,7 @@ static std::unique_ptr<Texture> make_memory_texture(std::uint16_t width, std::ui
         if (size > SIZE_MAX) return nullptr;
         image.pixels.resize(static_cast<std::size_t>(size));
         texture->key = sgl::color_key() & 0x00ffffff;
-        texture->keyed = (flags & 7) == 7;
+        texture->keyed = (flags & flags_color_key) == flags_color_key;
         texture->initial_color_key_pending = texture->keyed;
         if (indexed) {
             image.palette.resize(1024);
@@ -507,17 +526,17 @@ static std::unique_ptr<Texture> make_memory_texture(std::uint16_t width, std::ui
                 std::memcpy(image.palette.data() + i * 4, &color, sizeof(color));
             }
         }
-        set_field(*texture, 0x08, texture->key);
-        set_field(*texture, 0x18, image.pixels.data());
-        set_field(*texture, 0x1c, indexed ? image.palette.data() : nullptr);
-        set_field(*texture, 0x20, width);
-        set_field(*texture, 0x22, height);
-        set_field(*texture, 0x24, static_cast<std::uint8_t>(bytes_per_pixel));
-        set_field(*texture, 0x25, static_cast<std::uint8_t>(bytes_per_pixel));
-        set_field(*texture, 0x28, image.pitch);
-        set_field(*texture, 0x34, flags | 0x40u);
+        set_field(*texture, header_color_key, texture->key);
+        set_field(*texture, header_pixels, image.pixels.data());
+        set_field(*texture, header_palette, indexed ? image.palette.data() : nullptr);
+        set_field(*texture, header_width, width);
+        set_field(*texture, header_height, height);
+        set_field(*texture, header_pixel_size, static_cast<std::uint8_t>(bytes_per_pixel));
+        set_field(*texture, header_pixel_size_copy, static_cast<std::uint8_t>(bytes_per_pixel));
+        set_field(*texture, header_pitch, image.pitch);
+        set_field(*texture, header_flags, flags | 0x40u);
         if ((flags & 0xff000000u) == 0 && (flags & 1u) != 0) {
-            set_field(*texture, 0x37, std::uint8_t{1});
+            set_field(*texture, header_blend, std::uint8_t{1});
         }
         return texture;
     } catch (const std::bad_alloc&) {
@@ -590,8 +609,8 @@ static int lock_texture(Texture& texture, LockOutput* output, int flags, bool ex
         try { texture.locked_palette = image.palette; }
         catch (const std::bad_alloc&) { return 0; }
     }
-    set_field(texture, 0x18, image.pixels.data());
-    set_field(texture, 0x1c, image.palette.empty() ? nullptr : image.palette.data());
+    set_field(texture, header_pixels, image.pixels.data());
+    set_field(texture, header_palette, image.palette.empty() ? nullptr : image.palette.data());
     texture.pending_write = texture.pending_write || (flags & 2) != 0;
     ++texture.locks;
     if (output) {
@@ -748,19 +767,19 @@ void commit_resolution_textures(std::vector<ResolutionTextureReplacement>& repla
         if (!replacement.preserve_palette && is_fast_forward_map(texture.name.c_str()))
             sgl::set_fast_forward_map_source_size({target.width, target.height});
         surface_renderer.forget(texture.header.data());
-        set_field(texture, 0x18, target.pixels.empty() ? nullptr : target.pixels.data());
-        set_field(texture, 0x1c, target.palette.empty() ? nullptr : target.palette.data());
-        set_field(texture, 0x20, static_cast<std::uint16_t>(target.width));
-        set_field(texture, 0x22, static_cast<std::uint16_t>(target.height));
+        set_field(texture, header_pixels, target.pixels.empty() ? nullptr : target.pixels.data());
+        set_field(texture, header_palette, target.palette.empty() ? nullptr : target.palette.data());
+        set_field(texture, header_width, static_cast<std::uint16_t>(target.width));
+        set_field(texture, header_height, static_cast<std::uint16_t>(target.height));
         const auto bytes_per_pixel = static_cast<std::uint8_t>(sgl::bytes_per_pixel(target.format));
-        set_field(texture, 0x24, bytes_per_pixel);
-        set_field(texture, 0x25, bytes_per_pixel);
-        set_field(texture, 0x28, target.pitch);
+        set_field(texture, header_pixel_size, bytes_per_pixel);
+        set_field(texture, header_pixel_size_copy, bytes_per_pixel);
+        set_field(texture, header_pitch, target.pitch);
         if (!replacement.preserve_palette) {
             std::uint32_t flags = 0;
-            std::memcpy(&flags, texture.header.data() + 0x34, sizeof(flags));
-            flags = (flags & ~0x20u) | (target.format == sgl::ImageFormat::Indexed8 ? 0x20u : 0u);
-            set_field(texture, 0x34, flags);
+            std::memcpy(&flags, texture.header.data() + header_flags, sizeof(flags));
+            flags = (flags & ~flag_indexed) | (target.format == sgl::ImageFormat::Indexed8 ? flag_indexed : 0u);
+            set_field(texture, header_flags, flags);
         }
     }
 }
@@ -789,10 +808,10 @@ static bool resize_screen(sgl::DisplaySize size) noexcept {
     offscreen->second->image = std::move(next_offscreen);
     display->second->image = std::move(next_display);
     for (auto* texture : {offscreen->second.get(), display->second.get()}) {
-        set_field(*texture, 0x18, texture->image.pixels.data());
-        set_field(*texture, 0x20, static_cast<std::uint16_t>(size.width));
-        set_field(*texture, 0x22, static_cast<std::uint16_t>(size.height));
-        set_field(*texture, 0x28, texture->image.pitch);
+        set_field(*texture, header_pixels, texture->image.pixels.data());
+        set_field(*texture, header_width, static_cast<std::uint16_t>(size.width));
+        set_field(*texture, header_height, static_cast<std::uint16_t>(size.height));
+        set_field(*texture, header_pitch, texture->image.pitch);
     }
     return sgl::update_game_resolution(size);
 }
@@ -1992,12 +2011,12 @@ extern "C" std::uint32_t __cdecl sgl_ChangeTextureFlags(void* handle, std::uint3
 
     auto& texture = *entry->second;
     std::uint32_t current = 0;
-    std::memcpy(&current, texture.header.data() + 0x34, sizeof(current));
+    std::memcpy(&current, texture.header.data() + header_flags, sizeof(current));
     auto updated = ((current ^ flags) & texture_flag_toggle_mask) ^ current;
-    set_field(texture, 0x34, updated);
-    if (texture.header[0x37] == 0 && (updated & 1u) != 0) {
+    set_field(texture, header_flags, updated);
+    if (texture.header[header_blend] == 0 && (updated & 1u) != 0) {
         updated |= 0x01000000u;
-        set_field(texture, 0x34, updated);
+        set_field(texture, header_flags, updated);
     }
     return current & texture_flag_toggle_mask;
 }
@@ -2008,7 +2027,7 @@ extern "C" std::uint32_t __cdecl sgl_GetColorKey(void* handle) {
     const auto entry = textures.find(handle);
     if (entry == textures.end()) sgl::unimplemented("sgl_GetColorKey object");
     const auto& texture = *entry->second;
-    return (texture.header[0x34] & 7) ? texture.key : 0;
+    return (texture.header[header_flags] & flags_color_key) ? texture.key : 0;
 }
 
 extern "C" void __cdecl sgl_PrefetchTexture(void* handle) {
@@ -2762,10 +2781,10 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
     }
     auto& src = *source_texture;
     auto& dst = *target_texture;
-    const auto flags = src.header[0x34];
-    const auto blend = src.header[0x37];
+    const auto flags = src.header[header_flags];
+    const auto blend = src.header[header_blend];
     const bool indexed = src.image.format == sgl::ImageFormat::Indexed8;
-    const auto color_flags = flags & 7;
+    const auto color_flags = flags & flags_color_key;
     // The original library's behavior, measured for every source format, color flags value, blend byte and constant
     // color (tests/blend_matrix_oracle.cpp): blend byte 1 alpha-blends with source alpha times the constant color when
     // the color flags are 3 or the color is not opaque white, and otherwise copies the source without color-keyed
