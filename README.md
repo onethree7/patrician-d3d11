@@ -54,7 +54,7 @@ Start the game, choose a resolution in the options and enter a city. That's it. 
 
 ## Settings
 
-Resolution is set in the game options. Everything else lives in `high_res.ini` under `[display]`.
+Resolution and interface scale are set in the game options; the interface scale is the `UI scale` row, which replaces the former color depth setting (the output is always 32-bit). Everything else lives in `high_res.ini` under `[display]`.
 
 | Setting | Values | Default |
 |---|---|---|
@@ -62,7 +62,7 @@ Resolution is set in the game options. Everything else lives in `high_res.ini` u
 | `max_fps` | `0` = unlimited · `10`–`1000` | 50 (original) |
 | `vsync` | `1` on · `0` off | `1` |
 | `show_fps` | `0` off · `1` FPS · `2` detailed | `0` |
-| `ui_scale` | `1` · `1.25` · `1.5` · `1.75` · `2` | `1` |
+| `ui_scale` | `1` · `1.25` · `1.5` · `1.75` · `2` · `2.25` | `1` |
 | `upscaler` | `nis` · `present_sharp` | `nis` |
 | `nis_sharpness` | `0`–`100` | `5` |
 
@@ -74,9 +74,9 @@ Resolution is set in the game options. Everything else lives in `high_res.ini` u
 | 1280×1024 | 1 | – |
 | 1600×900 | up to 1.5 | 1067×600 |
 | 1920×1080 | up to 1.75 | 1097×617 |
-| 2560×1440 | up to 2 | 1280×720 |
+| 2560×1440 | up to 2.25 | 1138×640 |
 
-An unsupported value keeps the normal interface. Tooltips and ticker texts stay at native size.
+The options offer only the values the chosen resolution allows. An unsupported value in `high_res.ini` keeps the normal interface. Tooltips and ticker texts stay at native size.
 
 </details>
 
@@ -84,7 +84,7 @@ An unsupported value keeps the normal interface. Tooltips and ticker texts stay 
 <summary>Frame rate, VSync and upscaling in detail</summary>
 
 - With `vsync=0` and `max_fps=0`, nothing limits the frame rate. On compatible systems the renderer uses flip-model presentation and allows tearing when VSync is off. Variable refresh depends on your display and system settings.
-- NIS runs when the game image is enlarged by up to 2×, for example 1920×1080 in borderless mode on a 2560×1440 display. That shows the 1080p view enlarged, not the wider 1440p view. At native size, when shrinking, or above 2×, PresentSharp is used.
+- NIS runs when the game image is enlarged by up to 2×, for example 1920×1080 in borderless mode on a 2560×1440 display. That shows the 1080p view enlarged, not the wider 1440p view. Beyond 2×, for example the interface at `ui_scale=2.25`, NIS doubles the image and a smooth filter finishes the rest. At native size or when shrinking, PresentSharp is used.
 - If NIS cannot start, the renderer logs the error and falls back to PresentSharp. `nis_sharpness=0` keeps NIS scaling without sharpening. Restart the game after changing either NIS setting.
 
 </details>
