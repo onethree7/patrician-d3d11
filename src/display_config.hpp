@@ -28,7 +28,7 @@ struct DisplayConfig {
     // [display] show_fps: 0 off, 1 frame rate, 2 detailed frame statistics.
     unsigned show_fps = 0;
     Upscaler upscaler = Upscaler::Nis;
-    unsigned nis_sharpness = 5;
+    unsigned nis_sharpness = 1;
     // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
     unsigned ui_scale = ui_scale_unit;
 };

@@ -34,7 +34,7 @@ int main() {
         if (!write(configuration.c_str()) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
             config.size.width != resolution[0] || config.size.height != resolution[1] ||
             config.mode != sgl::DisplayMode::Borderless || config.upscaler != sgl::Upscaler::Nis ||
-            config.nis_sharpness != 5) return 2;
+            config.nis_sharpness != 1) return 2;
     }
     for (const char* invalid : {"[display]\nwidth=800\nheight=600\n", "[display]\nwidth=1024\nheight=768\n",
         "[display]\nwidth=1920\n", "[display]\nwidth=1920\nheight=1081\n",
@@ -101,7 +101,7 @@ int main() {
     if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=nis\nupscaler=present_sharp\n") ||
         sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 31;
     for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 4>{{
-        {"[display]\nwidth=1920\nheight=1080\n", 5u},
+        {"[display]\nwidth=1920\nheight=1080\n", 1u},
         {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=0\n", 0u},
         {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=37\n", 37u},
         {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=100\n", 100u}}}) {
@@ -117,7 +117,7 @@ int main() {
     if (!write("[display]\nwidth=1920\nheight=1080\nnis_sharpness=20\nnis_sharpness=20\n") ||
         sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 34;
     if (!write("# comment\n[display]\nwidth=1920\nheight=1080\n #nis_sharpness=100\n") ||
-        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != 5) return 35;
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != 1) return 35;
     if (config.ui_scale != 4) return 50;
     for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 6>{{
         {"[display]\nwidth=2560\nheight=1440\nui_scale=1\n", 4u},

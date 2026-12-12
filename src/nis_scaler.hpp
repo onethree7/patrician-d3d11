@@ -7,7 +7,7 @@ namespace sgl {
 
 class NisScaler {
 public:
-    HRESULT initialize(ID3D11Device* device, unsigned sharpness = 5) noexcept;
+    HRESULT initialize(ID3D11Device* device, unsigned sharpness = 1) noexcept;
     void reset() noexcept;
     // Scales source_region of a source_width x source_height texture into target_region of the scaler's
     // output_width x output_height texture, by 1x to 2x on each axis. Output pixels outside target_region keep

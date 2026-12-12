@@ -70,7 +70,7 @@ Resolution and interface scale are set in the game options; the interface scale 
 | `show_fps` | `0` off · `1` FPS · `2` detailed | `0` |
 | `ui_scale` | `1` · `1.25` · `1.5` · `1.75` · `2` · `2.25` | `1` |
 | `upscaler` | `nis` · `present_sharp` | `nis` |
-| `nis_sharpness` | `0`–`100` | `5` |
+| `nis_sharpness` | `0`–`100` | `1` |
 
 <details>
 <summary>How <code>ui_scale</code> depends on resolution</summary>
