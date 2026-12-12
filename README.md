@@ -37,9 +37,15 @@ DirectDraw wrappers sit under the original renderer and scale its finished 1280�
 
 A 1440p world with an interface the size of 720p. The views stay sharp, and the buttons and letters stay readable.
 
-| [![Aalborg at 2560×1440 with ui_scale=1.5](docs/images/ui-scale/01-aalborg-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/01-aalborg-ui-scale-1.5.jpg) | [![Sea battle at 2560×1440 with ui_scale=1.75](docs/images/ui-scale/02-sea-battle-ui-scale-1.75-thumb.jpg)](docs/images/ui-scale/02-sea-battle-ui-scale-1.75.jpg) | [![Rostock shipyard at 1920×1080 with ui_scale=1.5](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5-thumb.jpg)](docs/images/ui-scale/03-rostock-shipyard-1080p-ui-scale-1.5.jpg) |
-|:---:|:---:|:---:|
-| Aalborg, 2560×1440, `ui_scale=1.5` | Sea battle, 2560×1440, `ui_scale=1.75` | Rostock shipyard, 1920×1080, `ui_scale=1.5` |
+| [![Luebeck at 2560×1440 with ui_scale=2.25](docs/images/ui-scale/01-luebeck-ui-scale-2.25-thumb.jpg)](docs/images/ui-scale/01-luebeck-ui-scale-2.25.jpg) | [![Luebeck at 1920×1080 with ui_scale=1.75 on a 2560×1440 display](docs/images/ui-scale/03-luebeck-1080p-ui-scale-1.75-thumb.jpg)](docs/images/ui-scale/03-luebeck-1080p-ui-scale-1.75.jpg) |
+|:---:|:---:|
+| Lübeck, 2560×1440, `ui_scale=2.25` | Lübeck, 1920×1080 on a 1440p display, `ui_scale=1.75` |
+| [![Trading goods at 2560×1440 with ui_scale=2](docs/images/ui-scale/02-trading-goods-ui-scale-2-thumb.jpg)](docs/images/ui-scale/02-trading-goods-ui-scale-2.jpg) | [![Sea battle at 2560×1440 with ui_scale=1.75](docs/images/ui-scale/02-sea-battle-ui-scale-1.75-thumb.jpg)](docs/images/ui-scale/02-sea-battle-ui-scale-1.75.jpg) |
+| Trading goods, 2560×1440, `ui_scale=2` | Sea battle, 2560×1440, `ui_scale=1.75` |
+
+Choose the scale in the game options, in the `UI scale` row:
+
+[![The UI scale row in the game options](docs/images/ui-scale/04-options-ui-scale-row-thumb.jpg)](docs/images/ui-scale/04-options-ui-scale-row.jpg)
 
 ## Install
 
