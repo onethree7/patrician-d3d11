@@ -12,9 +12,9 @@ struct DisplaySize { unsigned width, height; };
 enum class DisplayMode { Windowed, Borderless };
 enum class Upscaler { PresentSharp, Nis };
 
-// A ui scale is a number of quarters: ui_scale_unit (4) is 1x, 6 is 1.5x, ui_scale_max (8) is 2x.
+// A ui scale is a number of quarters: ui_scale_unit (4) is 1x, 6 is 1.5x, ui_scale_max (9) is 2.25x.
 constexpr unsigned ui_scale_unit = 4;
-constexpr unsigned ui_scale_max = 8;
+constexpr unsigned ui_scale_max = 9;
 
 struct DisplayConfig {
     DisplaySize size{};
@@ -29,7 +29,7 @@ struct DisplayConfig {
     unsigned show_fps = 0;
     Upscaler upscaler = Upscaler::Nis;
     unsigned nis_sharpness = 5;
-    // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75 or 2, in quarters; see effective_ui_scale.
+    // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
     unsigned ui_scale = ui_scale_unit;
 };
 

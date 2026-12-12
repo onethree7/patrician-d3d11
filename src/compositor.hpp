@@ -16,7 +16,9 @@ struct Rect {
 
 // PresentSharp: final output scaling. Nearest texel, blended only across the one output pixel that
 // straddles a texel edge, so non-integer scale factors keep even pixel widths without blurring.
-enum class Sampling { Center, SglFixedPoint, SglBilinear, PresentSharp };
+// Smooth: bilinear, never reaching outside the source rectangle; finishes the last small step of an enlargement that
+// NVIDIA Image Scaling (at most 2x) did the most of.
+enum class Sampling { Center, SglFixedPoint, SglBilinear, PresentSharp, Smooth };
 
 // One pixel per step along the major axis, for up to 32 steps in an integer destination rectangle.
 // Bit i marks a step that advances the minor coordinate before drawing pixel i. Bit 0 is always clear.

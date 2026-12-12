@@ -681,10 +681,11 @@ HRESULT Presentation::draw_window_margins(ID3D11DeviceContext* context, Composit
     return S_OK;
 }
 
-// Draws a layout with more than one region or a scale other than the output fit. Each region is copied into its own
-// output pixels (map_clip), later regions over earlier ones, and filtered once from the game's pixels to those output
-// pixels: with NIS where that enlarges it by up to 2x, otherwise with PresentSharp. So the interface and the view go
-// through the same filter whether the canvas is shown at native size or enlarged to a larger display.
+// Draws every frame. Each region of the layout is copied into its own output pixels (map_clip), later regions over
+// earlier ones, and filtered once from the game's pixels to those output pixels. With NIS: NIS where that enlarges it
+// by up to 2x; beyond, NIS doubles it and a smooth filter finishes the rest. Otherwise, and for regions shown at their
+// own size or smaller, PresentSharp. So the interface and the view go through the same filter whether the canvas is
+// shown at native size or enlarged to a larger display.
 HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& compositor,
     ID3D11ShaderResourceView* source, const PresentLayout& layout, const ScreenTransform& transform,
     PresentView view, const WindowCoverage& coverage) noexcept {
@@ -705,6 +706,18 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
                 covered[index] = EqualRect(&rect, &coverage.windows[window]) != FALSE;
         }
     }
+    UINT texture_width = render_width_, texture_height = render_height_;
+    {
+        ComPtr<ID3D11Resource> resource;
+        source->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> texture;
+        if (resource && SUCCEEDED(resource.As(&texture))) {
+            D3D11_TEXTURE2D_DESC desc{};
+            texture->GetDesc(&desc);
+            texture_width = desc.Width;
+            texture_height = desc.Height;
+        }
+    }
     for (std::size_t index = 0; index < layout.count; ++index) {
         const auto& region = layout.regions[index];
         const RECT canvas_rect{static_cast<LONG>(region.destination.left), static_cast<LONG>(region.destination.top),
@@ -714,9 +727,9 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
         ID3D11ShaderResourceView* region_source = source;
         Rect region_rect = region.source;
         Sampling sampling = Sampling::PresentSharp;
-        // An enlarged region is filtered from a copy of its own pixels, so the game surface beside it (moving
-        // figures next to a window) does not show along its edges.
-        UINT source_width = render_width_, source_height = render_height_;
+        // An enlarged part of the surface is filtered from a copy of its own pixels, so the game surface beside it
+        // (moving figures next to a window) does not show along its edges.
+        UINT source_width = texture_width, source_height = texture_height;
         RECT source_pixels{static_cast<LONG>(region.source.left), static_cast<LONG>(region.source.top),
             static_cast<LONG>(region.source.right), static_cast<LONG>(region.source.bottom)};
         Rect output_rect = transform.map(region.destination);
@@ -725,7 +738,10 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             context->CopyResource(margin_backdrop_.Get(), back_buffer_.Get());
         const bool enlarged = clip.right - clip.left != source_pixels.right - source_pixels.left ||
             clip.bottom - clip.top != source_pixels.bottom - source_pixels.top;
-        if (enlarged) {
+        const bool whole_surface = source_pixels.left == 0 && source_pixels.top == 0 &&
+            static_cast<UINT>(source_pixels.right) == texture_width &&
+            static_cast<UINT>(source_pixels.bottom) == texture_height;
+        if (enlarged && !whole_surface) {
             ID3D11ShaderResourceView* copy = nullptr;
             const HRESULT copied = copy_region(context, source, index, source_pixels, copy);
             if (copied == E_OUTOFMEMORY) return copied;
@@ -743,9 +759,21 @@ HRESULT Presentation::draw_layout(ID3D11DeviceContext* context, Compositor& comp
             ID3D11ShaderResourceView* empty = nullptr;
             context->PSSetShaderResources(0, 1, &empty);
             ID3D11ShaderResourceView* scaled = nullptr;
-            const HRESULT hr = nis_scaler_.upscale_region(context, region_source, source_width, source_height,
-                source_pixels, output_width_, output_height_, clip, &scaled);
-            if (SUCCEEDED(hr)) {
+            const LONG region_width = source_pixels.right - source_pixels.left;
+            const LONG region_height = source_pixels.bottom - source_pixels.top;
+            // Beyond NIS's 2x (the interface of a ui scale on a larger display, such as 1.75x at 1920x1080 shown
+            // at 2560x1440), NIS doubles the region and a smooth filter finishes the remaining step.
+            const bool beyond_nis = clip.right - clip.left > 2 * region_width || clip.bottom - clip.top > 2 * region_height;
+            const HRESULT hr = beyond_nis ?
+                nis_scaler_.upscale_region_double(context, region_source, source_width, source_height, source_pixels,
+                    &scaled) :
+                nis_scaler_.upscale_region(context, region_source, source_width, source_height,
+                    source_pixels, output_width_, output_height_, clip, &scaled);
+            if (SUCCEEDED(hr) && beyond_nis) {
+                region_source = scaled;
+                region_rect = {0, 0, static_cast<float>(2 * region_width), static_cast<float>(2 * region_height)};
+                sampling = Sampling::Smooth;
+            } else if (SUCCEEDED(hr)) {
                 region_source = scaled;
                 output_rect = {static_cast<float>(clip.left), static_cast<float>(clip.top),
                     static_cast<float>(clip.right), static_cast<float>(clip.bottom)};
@@ -807,44 +835,12 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
         return E_INVALIDARG;
     const float clear[] = {0, 0, 0, 1};
     context->ClearRenderTargetView(target_.Get(), clear);
-    if (!layout.identity()) {
-        const HRESULT hr = draw_layout(context, compositor, source, layout, transform, frame.view, coverage);
-        if (FAILED(hr) || !show_fps_) return hr;
-        return fps_overlay_.draw(device_.Get(), context, compositor, target_.Get(), output_width_, output_height_);
-    }
-    Rect destination = transform.map(render_rect);
-    ID3D11ShaderResourceView* presentation_source = source;
-    Sampling sampling = Sampling::PresentSharp;
-    RECT bounds{};
-    if (upscaler_ == Upscaler::Nis && transform.scale > 1.0 && transform.scale <= 2.0 &&
-        source_rect.left == 0 && source_rect.top == 0 && source_rect.right == render_width_ &&
-        source_rect.bottom == render_height_ && render_rect.left == 0 && render_rect.top == 0 &&
-        render_rect.right == render_width_ && render_rect.bottom == render_height_ &&
-        transform.map_clip({0, 0, static_cast<LONG>(render_width_), static_cast<LONG>(render_height_)}, bounds)) {
-        const UINT width = static_cast<UINT>(bounds.right - bounds.left);
-        const UINT height = static_cast<UINT>(bounds.bottom - bounds.top);
-        if (width >= render_width_ && height >= render_height_ &&
-            width <= render_width_ * 2 && height <= render_height_ * 2) {
-            ID3D11ShaderResourceView* empty = nullptr;
-            context->PSSetShaderResources(0, 1, &empty);
-            HRESULT hr = nis_scaler_.upscale(context, source, render_width_, render_height_, width, height,
-                &presentation_source);
-            if (FAILED(hr)) {
-                const HRESULT removed = device_->GetDeviceRemovedReason();
-                if (FAILED(removed)) return removed;
-                report_nis_fallback("scaling", hr);
-                nis_scaler_.reset();
-                upscaler_ = Upscaler::PresentSharp;
-            } else {
-                source_rect = {0, 0, static_cast<float>(width), static_cast<float>(height)};
-                destination = {static_cast<float>(bounds.left), static_cast<float>(bounds.top),
-                    static_cast<float>(bounds.right), static_cast<float>(bounds.bottom)};
-                sampling = Sampling::Center;
-            }
-        }
-    }
-    const HRESULT hr = compositor.copy(context, target_.Get(), presentation_source, output_width_, output_height_,
-        source_rect, destination, {0, 0, static_cast<LONG>(output_width_), static_cast<LONG>(output_height_)}, sampling);
+    // A frame without a ui scale is one region, the requested part of the source on the canvas; it has none of the
+    // ScaledSidebar or Menu treatment.
+    const bool identity = layout.identity();
+    if (identity) layout.regions[0] = {source_rect, render_rect};
+    const HRESULT hr = draw_layout(context, compositor, source, layout, transform,
+        identity ? PresentView::Uniform : frame.view, coverage);
     if (FAILED(hr) || !show_fps_) return hr;
     return fps_overlay_.draw(device_.Get(), context, compositor, target_.Get(), output_width_, output_height_);
 }

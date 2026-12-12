@@ -141,6 +141,13 @@ float4 sample_pixel(Vertex input) {
         texel = clamp(texel, source_uv.xy * size + 0.5, source_uv.zw * size - 0.5);
         return source_texture.SampleLevel(present_sampler, texel / size, 0);
     }
+    if (fixed_sampling == 6) {
+        uint width, height;
+        source_texture.GetDimensions(width, height);
+        float2 size = float2(width, height);
+        float2 texel = clamp(input.uv * size, source_uv.xy * size + 0.5, source_uv.zw * size - 0.5);
+        return source_texture.SampleLevel(present_sampler, texel / size, 0);
+    }
     return source_texture.Sample(source_sampler, input.uv);
 }
 float4 pixel_main(Vertex input) : SV_Target {

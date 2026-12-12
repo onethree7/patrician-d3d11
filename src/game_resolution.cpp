@@ -150,7 +150,7 @@ std::uint32_t resolution_index(std::uint32_t width, std::uint32_t height) noexce
 // English in every language. The row shows the scale that applies at the selected resolution; the requested scale
 // returns when a larger resolution is selected again.
 constexpr char ui_scale_title[] = "UI scale";
-const char* const ui_scale_labels[] = {"100%", "125%", "150%", "175%", "200%"};
+const char* const ui_scale_labels[] = {"100%", "125%", "150%", "175%", "200%", "225%"};
 unsigned requested_ui_scale = sgl::ui_scale_unit;
 const char* ui_scale_label = ui_scale_labels[0];
 

@@ -40,8 +40,8 @@ unsigned configured_ui_scale = sgl::ui_scale_unit;
 
 // high_res.ini ui_scale values, from ui_scale_unit to ui_scale_max; the first spelling of each is the one written.
 constexpr std::pair<std::string_view, unsigned> ui_scale_settings[] = {{"1", sgl::ui_scale_unit},
-    {"1.0", sgl::ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", sgl::ui_scale_max},
-    {"2.0", sgl::ui_scale_max}};
+    {"1.0", sgl::ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", 8}, {"2.0", 8},
+    {"2.25", sgl::ui_scale_max}};
 
 std::string_view ui_scale_setting(unsigned ui_scale) noexcept {
     for (const auto& [text, scale] : ui_scale_settings)
@@ -137,7 +137,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 if (!first(has_ui_scale, key)) return false;
                 const auto scale = std::find_if(std::begin(ui_scale_settings), std::end(ui_scale_settings),
                     [&](const auto& entry) { return entry.first == value; });
-                if (scale == std::end(ui_scale_settings)) return fail("ui_scale must be 1, 1.25, 1.5, 1.75 or 2");
+                if (scale == std::end(ui_scale_settings)) return fail("ui_scale must be 1, 1.25, 1.5, 1.75, 2 or 2.25");
                 selected.ui_scale = scale->second;
                 continue;
             } else if (equal_ascii(key, "show_fps")) {

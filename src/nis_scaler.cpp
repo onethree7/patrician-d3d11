@@ -1,5 +1,7 @@
 #include "nis_scaler.hpp"
 
+#include <algorithm>
+
 #define NIS_ALIGNED(x)
 #include "NIS_Config.h"
 #include "shaders/nis_shaders.hpp"
@@ -7,6 +9,25 @@
 using Microsoft::WRL::ComPtr;
 
 namespace sgl {
+
+namespace {
+// The scaler's settings for source_region into target_region of a target_width x target_height texture; false when
+// NIS cannot scale it (outside the textures, or not 1x to 2x on each axis).
+bool configure(NISConfig& config, float sharpness, UINT source_width, UINT source_height, RECT source_region,
+    UINT target_width, UINT target_height, RECT target_region) noexcept {
+    const auto inside = [](const RECT& rect, UINT width, UINT height) {
+        return rect.left >= 0 && rect.top >= 0 && rect.left < rect.right && rect.top < rect.bottom &&
+            static_cast<UINT>(rect.right) <= width && static_cast<UINT>(rect.bottom) <= height;
+    };
+    return inside(source_region, source_width, source_height) && inside(target_region, target_width, target_height) &&
+        NVScalerUpdateConfig(config, sharpness, static_cast<UINT>(source_region.left),
+            static_cast<UINT>(source_region.top), static_cast<UINT>(source_region.right - source_region.left),
+            static_cast<UINT>(source_region.bottom - source_region.top), source_width, source_height,
+            static_cast<UINT>(target_region.left), static_cast<UINT>(target_region.top),
+            static_cast<UINT>(target_region.right - target_region.left),
+            static_cast<UINT>(target_region.bottom - target_region.top), target_width, target_height);
+}
+}
 
 HRESULT NisScaler::initialize(ID3D11Device* device, unsigned sharpness) noexcept {
     if (!device || device_ || sharpness > 100) return E_INVALIDARG;
@@ -61,70 +82,82 @@ HRESULT NisScaler::initialize(ID3D11Device* device, unsigned sharpness) noexcept
 }
 
 void NisScaler::reset() noexcept {
-    output_uav_.Reset();
-    output_view_.Reset();
-    output_.Reset();
+    output_ = {};
+    doubled_ = {};
     coefficients_[0].Reset();
     coefficients_[1].Reset();
     sampler_.Reset();
     constants_.Reset();
     shader_.Reset();
     device_.Reset();
-    output_width_ = output_height_ = 0;
-}
-
-HRESULT NisScaler::upscale(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source,
-    UINT source_width, UINT source_height, UINT output_width, UINT output_height,
-    ID3D11ShaderResourceView** result) noexcept {
-    return upscale_region(context, source, source_width, source_height,
-        {0, 0, static_cast<LONG>(source_width), static_cast<LONG>(source_height)}, output_width, output_height,
-        {0, 0, static_cast<LONG>(output_width), static_cast<LONG>(output_height)}, result);
 }
 
 HRESULT NisScaler::upscale_region(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source,
     UINT source_width, UINT source_height, RECT source_region, UINT output_width, UINT output_height,
     RECT target_region, ID3D11ShaderResourceView** result) noexcept {
-    if (!device_ || !context || !source || !result) return E_INVALIDARG;
-    const auto inside = [](const RECT& rect, UINT width, UINT height) {
-        return rect.left >= 0 && rect.top >= 0 && rect.left < rect.right && rect.top < rect.bottom &&
-            static_cast<UINT>(rect.right) <= width && static_cast<UINT>(rect.bottom) <= height;
-    };
-    if (!inside(source_region, source_width, source_height) || !inside(target_region, output_width, output_height))
-        return E_INVALIDARG;
+    NISConfig config{};
+    if (!device_ || !context || !source || !result || !configure(config, sharpness_, source_width, source_height,
+        source_region, output_width, output_height, target_region)) return E_INVALIDARG;
+    const HRESULT hr = ensure_target(output_, output_width, output_height, true);
+    if (FAILED(hr)) return hr;
+    const HRESULT scaled = scale(context, source, source_width, source_height, source_region, output_, target_region);
+    if (FAILED(scaled)) return scaled;
+    *result = output_.view.Get();
+    return S_OK;
+}
+
+HRESULT NisScaler::upscale_region_double(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source,
+    UINT source_width, UINT source_height, RECT source_region, ID3D11ShaderResourceView** result) noexcept {
+    if (!device_ || !context || !source || !result || source_region.right <= source_region.left ||
+        source_region.bottom <= source_region.top) return E_INVALIDARG;
+    const auto width = static_cast<UINT>(source_region.right - source_region.left) * 2;
+    const auto height = static_cast<UINT>(source_region.bottom - source_region.top) * 2;
+    const HRESULT hr = ensure_target(doubled_, width, height, false);
+    if (FAILED(hr)) return hr;
+    const HRESULT scaled = scale(context, source, source_width, source_height, source_region, doubled_,
+        {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)});
+    if (FAILED(scaled)) return scaled;
+    *result = doubled_.view.Get();
+    return S_OK;
+}
+
+HRESULT NisScaler::ensure_target(Target& target, UINT width, UINT height, bool exact) noexcept {
+    if (target.texture && (exact ? target.width == width && target.height == height :
+        target.width >= width && target.height >= height)) return S_OK;
+    if (!exact) {
+        width = (std::max)(width, target.width);
+        height = (std::max)(height, target.height);
+    }
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    Target next;
+    HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &next.texture);
+    if (FAILED(hr)) return hr;
+    hr = device_->CreateShaderResourceView(next.texture.Get(), nullptr, &next.view);
+    if (FAILED(hr)) return hr;
+    hr = device_->CreateUnorderedAccessView(next.texture.Get(), nullptr, &next.uav);
+    if (FAILED(hr)) return hr;
+    next.width = width;
+    next.height = height;
+    target = next;
+    return S_OK;
+}
+
+HRESULT NisScaler::scale(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, UINT source_width,
+    UINT source_height, RECT source_region, Target& target, RECT target_region) noexcept {
+    NISConfig config{};
+    if (!configure(config, sharpness_, source_width, source_height, source_region, target.width, target.height,
+        target_region)) return E_INVALIDARG;
     const auto target_width = static_cast<UINT>(target_region.right - target_region.left);
     const auto target_height = static_cast<UINT>(target_region.bottom - target_region.top);
-    NISConfig config{};
-    if (!NVScalerUpdateConfig(config, sharpness_, static_cast<UINT>(source_region.left),
-        static_cast<UINT>(source_region.top), static_cast<UINT>(source_region.right - source_region.left),
-        static_cast<UINT>(source_region.bottom - source_region.top), source_width, source_height,
-        static_cast<UINT>(target_region.left), static_cast<UINT>(target_region.top), target_width, target_height,
-        output_width, output_height)) return E_INVALIDARG;
-    if (!output_ || output_width != output_width_ || output_height != output_height_) {
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = output_width;
-        desc.Height = output_height;
-        desc.MipLevels = desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-        ComPtr<ID3D11Texture2D> texture;
-        ComPtr<ID3D11ShaderResourceView> view;
-        ComPtr<ID3D11UnorderedAccessView> uav;
-        HRESULT hr = device_->CreateTexture2D(&desc, nullptr, &texture);
-        if (FAILED(hr)) return hr;
-        hr = device_->CreateShaderResourceView(texture.Get(), nullptr, &view);
-        if (FAILED(hr)) return hr;
-        hr = device_->CreateUnorderedAccessView(texture.Get(), nullptr, &uav);
-        if (FAILED(hr)) return hr;
-        output_ = texture;
-        output_view_ = view;
-        output_uav_ = uav;
-        output_width_ = output_width;
-        output_height_ = output_height;
-    }
     context->UpdateSubresource(constants_.Get(), 0, nullptr, &config, 0, 0);
     ID3D11ShaderResourceView* inputs[] = {source, coefficients_[0].Get(), coefficients_[1].Get()};
-    ID3D11UnorderedAccessView* output = output_uav_.Get();
+    ID3D11UnorderedAccessView* output = target.uav.Get();
     ID3D11Buffer* constants = constants_.Get();
     ID3D11SamplerState* sampler = sampler_.Get();
     context->CSSetShaderResources(0, 3, inputs);
@@ -142,7 +175,6 @@ HRESULT NisScaler::upscale_region(ID3D11DeviceContext* context, ID3D11ShaderReso
     ID3D11SamplerState* empty_sampler = nullptr;
     context->CSSetConstantBuffers(0, 1, &empty_constants);
     context->CSSetSamplers(0, 1, &empty_sampler);
-    *result = output_view_.Get();
     return S_OK;
 }
 

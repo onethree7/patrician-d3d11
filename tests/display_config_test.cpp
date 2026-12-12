@@ -63,7 +63,7 @@ int main() {
         {"[display]\nupscaler=nis\nupscaler=nis\n", "high_res.ini line 3: duplicate setting upscaler"},
         {"[display]\nnis_sharpness=101\n", "high_res.ini line 2: nis_sharpness must be 0 to 100"},
         {"[display]\nnis_sharpness=5\nnis_sharpness=5\n", "high_res.ini line 3: duplicate setting nis_sharpness"},
-        {"[display]\nui_scale=3\n", "high_res.ini line 2: ui_scale must be 1, 1.25, 1.5, 1.75 or 2"},
+        {"[display]\nui_scale=3\n", "high_res.ini line 2: ui_scale must be 1, 1.25, 1.5, 1.75, 2 or 2.25"},
         {"[display]\nui_scale=2\nui_scale=2\n", "high_res.ini line 3: duplicate setting ui_scale"},
         {"[display]\nshow_fps=3\n", "high_res.ini line 2: show_fps must be 0, 1 or 2"},
         {"[display]\nshow_fps=1\nshow_fps=1\n", "high_res.ini line 3: duplicate setting show_fps"},
@@ -119,12 +119,13 @@ int main() {
     if (!write("# comment\n[display]\nwidth=1920\nheight=1080\n #nis_sharpness=100\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != 5) return 35;
     if (config.ui_scale != 4) return 50;
-    for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 5>{{
+    for (const auto& [text, expected] : std::array<std::pair<const char*, unsigned>, 6>{{
         {"[display]\nwidth=2560\nheight=1440\nui_scale=1\n", 4u},
         {"[display]\nwidth=2560\nheight=1440\nui_scale=1.25\n", 5u},
         {"[display]\nwidth=2560\nheight=1440\nui_scale=1.5\n", 6u},
         {"[display]\nwidth=2560\nheight=1440\nui_scale=1.75\n", 7u},
-        {"[display]\nwidth=2560\nheight=1440\nui_scale=2\n", 8u}}}) {
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=2\n", 8u},
+        {"[display]\nwidth=2560\nheight=1440\nui_scale=2.25\n", 9u}}}) {
         if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) || config.ui_scale != expected)
             return 51;
     }
@@ -153,13 +154,17 @@ int main() {
             return 54;
         }
     }
-    for (const unsigned invalid : {0u, 3u, 9u}) {
+    for (const unsigned invalid : {0u, 3u, 10u}) {
         const auto unchanged = read();
         if (sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, invalid, error) ||
             error.empty() || read() != unchanged) return 55;
     }
+    // 2.25x fits only 2560x1440 (1350 rows of sidebar controls); its game surface is 2205x1387.
+    static_assert(sgl::game_size_for_display({2560, 1440}, 9).width == 2205 &&
+        sgl::game_size_for_display({2560, 1440}, 9).height == 1387 &&
+        sgl::game_size_for_display({1920, 1080}, 9).width == 1920);
     // The options offer each display the scales it can show.
-    static_assert(sgl::max_ui_scale({2560, 1440}) == 8 && sgl::max_ui_scale({1920, 1080}) == 7 &&
+    static_assert(sgl::max_ui_scale({2560, 1440}) == 9 && sgl::max_ui_scale({1920, 1080}) == 7 &&
         sgl::max_ui_scale({1600, 900}) == 6 && sgl::max_ui_scale({1280, 1024}) == sgl::ui_scale_unit);
     // Only a display tall enough for the doubled sidebar controls makes the game surface smaller.
     static_assert(sgl::game_size_for_display({2560, 1440}, 8).width == 2276 &&

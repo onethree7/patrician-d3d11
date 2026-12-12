@@ -8,6 +8,16 @@
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+// The whole source scaled onto a whole output of the given size.
+HRESULT upscale(sgl::NisScaler& scaler, ID3D11DeviceContext* context, ID3D11ShaderResourceView* source,
+    UINT source_width, UINT source_height, UINT output_width, UINT output_height, ID3D11ShaderResourceView** result) {
+    return scaler.upscale_region(context, source, source_width, source_height,
+        {0, 0, static_cast<LONG>(source_width), static_cast<LONG>(source_height)}, output_width, output_height,
+        {0, 0, static_cast<LONG>(output_width), static_cast<LONG>(output_height)}, result);
+}
+}
+
 int main() {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
@@ -32,9 +42,9 @@ int main() {
     if (FAILED(device->CreateTexture2D(&desc, &data, &texture)) ||
         FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, &source))) return 3;
     ID3D11ShaderResourceView* result = nullptr;
-    if (scaler.upscale(context.Get(), source.Get(), width, height, 2, 2, &result) != E_INVALIDARG || result)
+    if (upscale(scaler, context.Get(), source.Get(), width, height, 2, 2, &result) != E_INVALIDARG || result)
         return 4;
-    if (FAILED(scaler.upscale(context.Get(), source.Get(), width, height, 72, 56, &result)) || !result) return 5;
+    if (FAILED(upscale(scaler, context.Get(), source.Get(), width, height, 72, 56, &result)) || !result) return 5;
     ComPtr<ID3D11Resource> resource;
     result->GetResource(&resource);
     ComPtr<ID3D11Texture2D> output;
@@ -59,7 +69,42 @@ int main() {
         }
     }
     context->Unmap(staging.Get(), 0);
-    if (FAILED(scaler.upscale(context.Get(), source.Get(), width, height, 54, 42, &result)) || !result) return 11;
+    if (FAILED(upscale(scaler, context.Get(), source.Get(), width, height, 54, 42, &result)) || !result) return 11;
+    // Beyond 2x NIS refuses; upscale_region_double doubles a region into the top-left corner of its own texture,
+    // which only grows, so a smaller region reuses it.
+    if (upscale(scaler, context.Get(), source.Get(), width, height, 84, 66, &result) != E_INVALIDARG) return 17;
+    ID3D11ShaderResourceView* doubled = nullptr;
+    if (FAILED(scaler.upscale_region_double(context.Get(), source.Get(), width, height, {4, 2, 30, 26}, &doubled)) ||
+        !doubled || doubled == result) return 18;
+    ID3D11ShaderResourceView* reused = nullptr;
+    if (FAILED(scaler.upscale_region_double(context.Get(), source.Get(), width, height, {0, 0, 10, 10}, &reused)) ||
+        reused != doubled) return 19;
+    if (FAILED(scaler.upscale_region_double(context.Get(), source.Get(), width, height, {4, 2, 30, 26}, &doubled)))
+        return 20;
+    ComPtr<ID3D11Resource> doubled_resource;
+    doubled->GetResource(&doubled_resource);
+    ComPtr<ID3D11Texture2D> doubled_texture;
+    if (FAILED(doubled_resource.As(&doubled_texture))) return 21;
+    D3D11_TEXTURE2D_DESC doubled_desc{};
+    doubled_texture->GetDesc(&doubled_desc);
+    if (doubled_desc.Width < 52 || doubled_desc.Height < 48) return 22;
+    doubled_desc.Usage = D3D11_USAGE_STAGING;
+    doubled_desc.BindFlags = 0;
+    doubled_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> doubled_staging;
+    if (FAILED(device->CreateTexture2D(&doubled_desc, nullptr, &doubled_staging))) return 23;
+    context->CopyResource(doubled_staging.Get(), doubled_texture.Get());
+    if (FAILED(context->Map(doubled_staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return 24;
+    for (const auto& point : std::array<std::array<UINT, 2>, 3>{{{0, 0}, {26, 24}, {51, 47}}}) {
+        std::uint32_t color = 0;
+        std::memcpy(&color, static_cast<const std::uint8_t*>(map.pData) + point[1] * map.RowPitch + point[0] * 4, 4);
+        for (unsigned shift = 0; shift < 24; shift += 8) {
+            const auto actual = static_cast<int>((color >> shift) & 255);
+            const auto expected = static_cast<int>((0xff2050d0u >> shift) & 255);
+            if (actual < expected - 2 || actual > expected + 2) { context->Unmap(doubled_staging.Get(), 0); return 25; }
+        }
+    }
+    context->Unmap(doubled_staging.Get(), 0);
     scaler.reset();
 
     // A pattern crossing thread-group and output edges must be stable, and sharpness must affect detail.
@@ -73,7 +118,7 @@ int main() {
     std::array<std::uint32_t, 72 * 56> low{};
     for (unsigned sharpness : {0u, 100u}) {
         if (FAILED(scaler.initialize(device.Get(), sharpness)) ||
-            FAILED(scaler.upscale(context.Get(), source.Get(), width, height, 72, 56, &result))) return 12;
+            FAILED(upscale(scaler, context.Get(), source.Get(), width, height, 72, 56, &result))) return 12;
         ComPtr<ID3D11Resource> scaled;
         result->GetResource(&scaled);
         context->CopyResource(staging.Get(), scaled.Get());

@@ -438,9 +438,9 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
     float fractional_step[2] = {};
     std::uint32_t fixed_sampling = 0;
     float sample_origin[2] = {source_rect.left, source_rect.top};
-    if (sampling == Sampling::PresentSharp) {
+    if (sampling == Sampling::PresentSharp || sampling == Sampling::Smooth) {
         if (palette || mask) return fail("present sampling requires a BGRA source", E_NOTIMPL);
-        fixed_sampling = 4;
+        fixed_sampling = sampling == Sampling::PresentSharp ? 4 : 6;
     } else if (sampling == Sampling::SglFixedPoint || sampling == Sampling::SglBilinear) {
         const float source_values[] = {source_rect.left, source_rect.top, source_rect.right, source_rect.bottom};
         for (float value : source_values) {

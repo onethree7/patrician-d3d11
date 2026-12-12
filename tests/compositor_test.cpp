@@ -356,10 +356,11 @@ int main(int argc, char** argv) {
     context->Unmap(staging.Get(), 0);
     if (!fill_matches) return 66;
     // Final-output scaling: 1:1 and integer factors stay exact; at 1.5x only the seam pixel blends.
-    const auto read_present = [&](sgl::Rect destination, std::array<std::uint32_t, 64>& out) -> HRESULT {
+    const auto read_present = [&](sgl::Rect destination, std::array<std::uint32_t, 64>& out,
+        sgl::Sampling sampling = sgl::Sampling::PresentSharp) -> HRESULT {
         context->ClearRenderTargetView(target.Get(), clear);
         HRESULT hr = compositor.copy(context.Get(), target.Get(), source.Get(), 8, 8,
-            full_source, destination, {0, 0, 8, 8}, sgl::Sampling::PresentSharp);
+            full_source, destination, {0, 0, 8, 8}, sampling);
         if (FAILED(hr)) return hr;
         context->CopyResource(staging.Get(), output.Get());
         hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
@@ -397,6 +398,28 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "PresentSharp 1.5x row: %08x %08x %08x\n",
             present_pixels[0], present_pixels[1], present_pixels[2]);
         return 63;
+    }
+    // Smooth (bilinear inside the source rectangle): at 1.5x the outer pixels keep their texels and the middle one
+    // blends both; at 4x the edge pixels stay exact and the inner ones ramp between the texels.
+    if (FAILED(read_present({0, 0, 3, 3}, present_pixels, sgl::Sampling::Smooth))) return 67;
+    const std::uint32_t smooth_middle = present_pixels[1];
+    if (present_pixels[0] != pixels[0] || present_pixels[2] != pixels[1] ||
+        present_pixels[16] != pixels[2] || present_pixels[18] != pixels[3] ||
+        (smooth_middle & 0xff) < 96 || (smooth_middle & 0xff) > 160 || ((smooth_middle >> 8) & 0xff) < 96 ||
+        ((smooth_middle >> 8) & 0xff) > 160 || (smooth_middle >> 24) != 0xff) {
+        std::fprintf(stderr, "Smooth 1.5x row: %08x %08x %08x\n", present_pixels[0], present_pixels[1],
+            present_pixels[2]);
+        return 68;
+    }
+    if (FAILED(read_present({0, 0, 8, 8}, present_pixels, sgl::Sampling::Smooth))) return 69;
+    const unsigned ramp[] = {present_pixels[2] & 0xff, present_pixels[3] & 0xff, present_pixels[4] & 0xff,
+        present_pixels[5] & 0xff};
+    if (present_pixels[0] != pixels[0] || present_pixels[7] != pixels[1] || present_pixels[63] != pixels[3] ||
+        ramp[0] == ramp[1] || ramp[1] == ramp[2] || ramp[2] == ramp[3]) {
+        std::fprintf(stderr, "Smooth 4x row: %08x %08x %08x %08x %08x %08x %08x %08x\n", present_pixels[0],
+            present_pixels[1], present_pixels[2], present_pixels[3], present_pixels[4], present_pixels[5],
+            present_pixels[6], present_pixels[7]);
+        return 70;
     }
     std::puts("RGBA, BGRA and indexed textures, color modulation, keying, alpha and tinted additive blending, fractional and present scaling, clipping and invalid input verified on D3D11.");
     return 0;
