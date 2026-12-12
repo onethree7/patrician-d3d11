@@ -813,8 +813,8 @@ HRESULT SurfaceRenderer::open_screen(HWND window, const std::filesystem::path& c
     return presentation_.initialize_configured(device_.Get(), window, config, error);
 }
 
-HRESULT SurfaceRenderer::set_screen_size(DisplaySize size) noexcept {
-    return presentation_.set_render_size(size.width, size.height);
+HRESULT SurfaceRenderer::set_screen_size(DisplaySize size, unsigned ui_scale) noexcept {
+    return presentation_.set_render_size(size.width, size.height, ui_scale);
 }
 
 void SurfaceRenderer::close_screen() noexcept {

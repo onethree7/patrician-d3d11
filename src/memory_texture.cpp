@@ -791,7 +791,8 @@ static bool resize_screen(sgl::DisplaySize size) noexcept {
     if (offscreen == textures.end() || display == textures.end()) return false;
     if (offscreen->second->image.width == size.width && offscreen->second->image.height == size.height &&
         display->second->image.width == size.width && display->second->image.height == size.height) {
-        return surface_renderer.set_screen_size(size) == S_OK && sgl::update_game_resolution(size);
+        return surface_renderer.set_screen_size(size, sgl::active_ui_scale()) == S_OK &&
+            sgl::update_game_resolution(size);
     }
 
     sgl::DecodedImage next_offscreen;
@@ -800,7 +801,7 @@ static bool resize_screen(sgl::DisplaySize size) noexcept {
     if (!resize_screen_texture(*offscreen->second, size, next_offscreen) ||
         !resize_screen_texture(*display->second, size, next_display) ||
         !stage_resolution_textures(size, next_chrome)) return false;
-    if (FAILED(surface_renderer.set_screen_size(size))) return false;
+    if (FAILED(surface_renderer.set_screen_size(size, sgl::active_ui_scale()))) return false;
 
     commit_resolution_textures(next_chrome);
     surface_renderer.forget(screen->offscreen);
@@ -819,7 +820,8 @@ static bool resize_screen(sgl::DisplaySize size) noexcept {
 sgl::DisplayApplyResult sgl::apply_options_display_resolution(std::string& error) {
     error.clear();
     const auto display = pending_game_resolution();
-    const auto size = game_size_for_display(display, active_ui_scale());
+    const unsigned ui_scale = pending_ui_scale();
+    const auto size = game_size_for_display(display, ui_scale);
     try {
         {
             std::lock_guard<TexturesMutex> lock(textures_mutex);
@@ -827,12 +829,19 @@ sgl::DisplayApplyResult sgl::apply_options_display_resolution(std::string& error
                 error = "Cannot change resolution because the game screen is not active.";
                 return DisplayApplyResult::Failed;
             }
+            // A ui scale is a game size of its own: the layout, the fast-forward map and the presentation follow it.
+            const unsigned previous_ui_scale = active_ui_scale();
+            const auto previous_size = current_game_resolution();
+            set_active_ui_scale(ui_scale);
+            prepare_fast_forward_map(size);
             if (!resize_screen(size)) {
+                set_active_ui_scale(previous_ui_scale);
+                prepare_fast_forward_map(previous_size);
                 error = "The renderer could not prepare the selected resolution; the current size was kept.";
                 return DisplayApplyResult::Failed;
             }
         }
-        if (!save_display_config(display_config_path, display, surface_renderer.display_mode(), error)) {
+        if (!save_display_config(display_config_path, display, surface_renderer.display_mode(), ui_scale, error)) {
             try {
                 error = "The resolution changed for this session, but high_res.ini could not be saved: " + error;
             } catch (...) {

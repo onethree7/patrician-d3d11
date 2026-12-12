@@ -35,12 +35,17 @@ void patch_city_bottom_band() noexcept;
 bool set_game_frame_limit(std::optional<unsigned> max_fps) noexcept;
 // True while the verified GOG executable's in-memory bindings are installed.
 bool game_binding_active() noexcept;
+// The display size and ui scale selected in the game's options; the scale always applies at that size.
 DisplaySize pending_game_resolution() noexcept;
+unsigned pending_ui_scale() noexcept;
 DisplayApplyResult apply_options_display_resolution(std::string& error);
 DisplaySize current_game_resolution() noexcept;
 DisplaySize fast_forward_map_source_size() noexcept;
 // The encoded fast-forward map (BMP) for a game size, as loaded for the game's own map decoder, or null.
 const std::vector<std::uint8_t>* fast_forward_map_asset(DisplaySize size) noexcept;
+// Makes the fast-forward map for a game size at the active ui scale, and releases maps made for another scale.
+// Without one the size shows the game's own 1280x1024 map.
+void prepare_fast_forward_map(DisplaySize size) noexcept;
 void set_fast_forward_map_source_size(DisplaySize size) noexcept;
 // The game's visible windows (dialogs, notifications, building pictures) inside the city or sea view, as game
 // screen rectangles in drawing order; at most windows.size(). Windows nested in another are left out.

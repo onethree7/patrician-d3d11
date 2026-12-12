@@ -68,6 +68,13 @@ constexpr unsigned effective_ui_scale(DisplaySize display, unsigned ui_scale) no
         display.width > original_layout_width + ui_scale_growth(sidebar_width, ui_scale) ? ui_scale : ui_scale_unit;
 }
 
+// The largest ui scale that applies at a display; ui_scale_unit where none does.
+constexpr unsigned max_ui_scale(DisplaySize display) noexcept {
+    for (unsigned scale = ui_scale_max; scale > ui_scale_unit; --scale)
+        if (effective_ui_scale(display, scale) == scale) return scale;
+    return ui_scale_unit;
+}
+
 constexpr DisplaySize game_size_for_display(DisplaySize display, unsigned ui_scale) noexcept {
     const unsigned scale = effective_ui_scale(display, ui_scale);
     return {display.width - ui_scale_growth(sidebar_width, scale),
@@ -89,10 +96,13 @@ constexpr bool is_supported_game_size(DisplaySize game, unsigned ui_scale) noexc
     return display_size_for_game(game, ui_scale).width != 0;
 }
 
-// The ui_scale of the configuration that opened the current screen (ui_scale_unit before that).
+// The ui_scale in use: the configuration's when the screen opened, then the one last applied in the game's options
+// (ui_scale_unit before that).
 unsigned active_ui_scale() noexcept;
 void set_active_ui_scale(unsigned ui_scale) noexcept;
 bool display_config(HWND window, const std::filesystem::path& path, DisplayConfig& config, std::string& error);
-bool save_display_config(const std::filesystem::path& path, DisplaySize size, DisplayMode mode, std::string& error);
+// Writes width, height and mode, and ui_scale where the file has it or it differs from 1; keeps every other line.
+bool save_display_config(const std::filesystem::path& path, DisplaySize size, DisplayMode mode, unsigned ui_scale,
+    std::string& error);
 
 }

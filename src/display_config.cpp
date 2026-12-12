@@ -37,6 +37,17 @@ bool sgl::is_supported_display_size(DisplaySize size) noexcept {
 
 namespace {
 unsigned configured_ui_scale = sgl::ui_scale_unit;
+
+// high_res.ini ui_scale values, from ui_scale_unit to ui_scale_max; the first spelling of each is the one written.
+constexpr std::pair<std::string_view, unsigned> ui_scale_settings[] = {{"1", sgl::ui_scale_unit},
+    {"1.0", sgl::ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", sgl::ui_scale_max},
+    {"2.0", sgl::ui_scale_max}};
+
+std::string_view ui_scale_setting(unsigned ui_scale) noexcept {
+    for (const auto& [text, scale] : ui_scale_settings)
+        if (scale == ui_scale) return text;
+    return {};
+}
 }
 
 unsigned sgl::active_ui_scale() noexcept { return configured_ui_scale; }
@@ -124,12 +135,9 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 continue;
             } else if (equal_ascii(key, "ui_scale")) {
                 if (!first(has_ui_scale, key)) return false;
-                static constexpr std::pair<std::string_view, unsigned> scales[] = {{"1", ui_scale_unit},
-                    {"1.0", ui_scale_unit}, {"1.25", 5}, {"1.5", 6}, {"1.75", 7}, {"2", ui_scale_max},
-                    {"2.0", ui_scale_max}};
-                const auto scale = std::find_if(std::begin(scales), std::end(scales),
+                const auto scale = std::find_if(std::begin(ui_scale_settings), std::end(ui_scale_settings),
                     [&](const auto& entry) { return entry.first == value; });
-                if (scale == std::end(scales)) return fail("ui_scale must be 1, 1.25, 1.5, 1.75 or 2");
+                if (scale == std::end(ui_scale_settings)) return fail("ui_scale must be 1, 1.25, 1.5, 1.75 or 2");
                 selected.ui_scale = scale->second;
                 continue;
             } else if (equal_ascii(key, "show_fps")) {
@@ -170,9 +178,10 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
     return true;
 }
 
-bool sgl::save_display_config(const std::filesystem::path& path, DisplaySize size, DisplayMode mode, std::string& error) {
+bool sgl::save_display_config(const std::filesystem::path& path, DisplaySize size, DisplayMode mode, unsigned ui_scale,
+    std::string& error) {
     error.clear();
-    if (path.empty() || !is_supported_display_size(size) ||
+    if (path.empty() || !is_supported_display_size(size) || ui_scale_setting(ui_scale).empty() ||
         (mode != DisplayMode::Windowed && mode != DisplayMode::Borderless)) {
         error = "Cannot save unsupported display configuration";
         return false;
@@ -210,11 +219,14 @@ bool sgl::save_display_config(const std::filesystem::path& path, DisplaySize siz
         const auto width_line = "width=" + std::to_string(size.width);
         const auto height_line = "height=" + std::to_string(size.height);
         const auto mode_line = std::string("mode=") + (mode == DisplayMode::Windowed ? "windowed" : "borderless");
+        const auto ui_scale_line = "ui_scale=" + std::string(ui_scale_setting(ui_scale));
         std::size_t section_end = lines.size();
         bool found_display = false;
         bool found_width = false;
         bool found_height = false;
         bool found_mode = false;
+        // A file without ui_scale keeps the default 1 without the line.
+        bool found_ui_scale = ui_scale == ui_scale_unit;
         bool in_display = false;
         for (std::size_t i = 0; i < lines.size(); ++i) {
             const auto text = trim(lines[i]);
@@ -242,19 +254,24 @@ bool sgl::save_display_config(const std::filesystem::path& path, DisplaySize siz
             } else if (equal_ascii(key, "mode")) {
                 lines[i] = mode_line;
                 found_mode = true;
+            } else if (equal_ascii(key, "ui_scale")) {
+                lines[i] = ui_scale_line;
+                found_ui_scale = true;
             }
         }
         if (found_display) {
             auto position = lines.begin() + static_cast<std::ptrdiff_t>(section_end);
             if (!found_width) position = lines.insert(position, width_line) + 1;
             if (!found_height) position = lines.insert(position, height_line) + 1;
-            if (!found_mode) lines.insert(position, mode_line);
+            if (!found_mode) position = lines.insert(position, mode_line) + 1;
+            if (!found_ui_scale) lines.insert(position, ui_scale_line);
         } else {
             if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
             lines.emplace_back("[display]");
             lines.push_back(width_line);
             lines.push_back(height_line);
             lines.push_back(mode_line);
+            if (!found_ui_scale) lines.push_back(ui_scale_line);
         }
 
         std::string contents;

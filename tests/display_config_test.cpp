@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <tuple>
 #include <utility>
 
 int main() {
@@ -88,11 +89,11 @@ int main() {
             return 27;
     }
     if (!write("[display]\nwidth=1920\nheight=1080\nvsync=0\n") ||
-        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, error) ||
+        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.vsync) return 28;
     if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=nis\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.upscaler != sgl::Upscaler::Nis ||
-        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, error) ||
+        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, sgl::ui_scale_unit, error) ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.upscaler != sgl::Upscaler::Nis)
         return 29;
     if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=unknown\n") ||
@@ -106,7 +107,7 @@ int main() {
         {"[display]\nwidth=1920\nheight=1080\nnis_sharpness=100\n", 100u}}}) {
         if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
             config.nis_sharpness != expected ||
-            !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, error) ||
+            !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, sgl::ui_scale_unit, error) ||
             !sgl::display_config(GetDesktopWindow(), path, config, error) || config.nis_sharpness != expected) return 32;
     }
     for (const char* invalid : {"101", "-1", "1.5", "", "20 # comment"}) {
@@ -133,6 +134,33 @@ int main() {
         "[display]\nwidth=2560\nheight=1440\nui_scale=2\nui_scale=2\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 52;
     }
+    // The game's options save the ui scale with the resolution. A file without ui_scale gets the line only for a scale
+    // other than 1; an existing line is rewritten in place.
+    for (const auto& [before, scale, expected] : std::array<std::tuple<const char*, unsigned, const char*>, 4>{{
+        {"[display]\nwidth=1920\nheight=1080\n", sgl::ui_scale_unit,
+            "[display]\r\nwidth=2560\r\nheight=1440\r\nmode=borderless\r\n"},
+        {"[display]\nwidth=1920\nheight=1080\n", 6u,
+            "[display]\r\nwidth=2560\r\nheight=1440\r\nmode=borderless\r\nui_scale=1.5\r\n"},
+        {"[display]\nui_scale=2\nwidth=1920\nheight=1080\n", 7u,
+            "[display]\r\nui_scale=1.75\r\nwidth=2560\r\nheight=1440\r\nmode=borderless\r\n"},
+        {"[display]\nwidth=1920\nheight=1080\nui_scale=2.0\n", sgl::ui_scale_unit,
+            "[display]\r\nwidth=2560\r\nheight=1440\r\nui_scale=1\r\nmode=borderless\r\n"}}}) {
+        if (!write(before) ||
+            !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, scale, error) ||
+            read() != expected || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
+            config.ui_scale != scale) {
+            std::fprintf(stderr, "ui_scale save: expected \"%s\", got \"%s\"\n", expected, read().c_str());
+            return 54;
+        }
+    }
+    for (const unsigned invalid : {0u, 3u, 9u}) {
+        const auto unchanged = read();
+        if (sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, invalid, error) ||
+            error.empty() || read() != unchanged) return 55;
+    }
+    // The options offer each display the scales it can show.
+    static_assert(sgl::max_ui_scale({2560, 1440}) == 8 && sgl::max_ui_scale({1920, 1080}) == 7 &&
+        sgl::max_ui_scale({1600, 900}) == 6 && sgl::max_ui_scale({1280, 1024}) == sgl::ui_scale_unit);
     // Only a display tall enough for the doubled sidebar controls makes the game surface smaller.
     static_assert(sgl::game_size_for_display({2560, 1440}, 8).width == 2276 &&
         sgl::game_size_for_display({2560, 1440}, 8).height == 1398);
@@ -165,11 +193,11 @@ int main() {
             !config.max_fps || *config.max_fps != expected) return 23;
     }
     if (!write("[display]\nwidth=1920\nheight=1080\nmax_fps=144\n") ||
-        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, error) ||
+        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.max_fps || *config.max_fps != 144)
         return 24;
     if (!write("; keep this comment\n[other]\nvalue=preserved\n[display]\nwidth=1920\nheight=1080\nmode=windowed\n[tail]\nvalue=also preserved\n") ||
-        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, error)) return 13;
+        !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, sgl::ui_scale_unit, error)) return 13;
     const auto saved = read();
     if (saved.find("; keep this comment\r\n[other]\r\nvalue=preserved\r\n[display]\r\nwidth=2560\r\nheight=1440\r\nmode=borderless\r\n[tail]\r\nvalue=also preserved\r\n") == std::string::npos ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.size.width != 2560 ||
@@ -177,18 +205,18 @@ int main() {
     const HANDLE keep_destination_open = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (keep_destination_open == INVALID_HANDLE_VALUE) return 19;
-    const bool replaced_open_file = sgl::save_display_config(path, {1920, 1080}, sgl::DisplayMode::Windowed, error);
+    const bool replaced_open_file = sgl::save_display_config(path, {1920, 1080}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error);
     const auto unchanged = read();
     CloseHandle(keep_destination_open);
     if (replaced_open_file || error.empty() || unchanged != saved) return 20;
-    if (sgl::save_display_config(path, {1920, 1200}, sgl::DisplayMode::Windowed, error) || error.empty() || read() != saved) return 15;
-    if (sgl::save_display_config(path, {1024, 768}, sgl::DisplayMode::Windowed, error) || error.empty() || read() != saved) return 17;
-    if (sgl::save_display_config(path, {800, 600}, sgl::DisplayMode::Windowed, error) || error.empty() || read() != saved) return 18;
-    if (sgl::save_display_config(path, {1920, 1080}, static_cast<sgl::DisplayMode>(99), error) ||
+    if (sgl::save_display_config(path, {1920, 1200}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 15;
+    if (sgl::save_display_config(path, {1024, 768}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 17;
+    if (sgl::save_display_config(path, {800, 600}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 18;
+    if (sgl::save_display_config(path, {1920, 1080}, static_cast<sgl::DisplayMode>(99), sgl::ui_scale_unit, error) ||
         error.empty() || read() != saved) return 21;
     auto missing_parent = path;
     missing_parent += L".missing-parent\\high_res.ini";
-    if (sgl::save_display_config(missing_parent, {1920, 1080}, sgl::DisplayMode::Windowed, error) || error.empty()) return 16;
+    if (sgl::save_display_config(missing_parent, {1920, 1080}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty()) return 16;
     if (!write("[display]\nwidth=1920\nheight=1080\n")) return 4;
     HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED, 0, 0, 8, 8,
         nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);

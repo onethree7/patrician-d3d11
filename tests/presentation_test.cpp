@@ -209,6 +209,19 @@ int main() {
                 output.width != static_cast<UINT>(monitor_width) || output.height != static_cast<UINT>(monitor_height) ||
                 actual.Width != output.width || actual.Height != output.height) return 12;
         }
+        // A ui scale chosen in the game's options changes the game size and the scale together; a size of another
+        // scale is refused and changes neither.
+        {
+            sgl::Presentation scaled;
+            if (FAILED(scaled.initialize(device.Get(), window, 2560, 1440))) return 51;
+            if (scaled.set_render_size(2276, 1398) != E_INVALIDARG || scaled.ui_scale() != sgl::ui_scale_unit ||
+                scaled.set_render_size(2276, 1398, 8) != S_OK || scaled.ui_scale() != 8 ||
+                scaled.render_size().width != 2276 || scaled.render_size().height != 1398 ||
+                scaled.set_render_size(2560, 1440, 8) != E_INVALIDARG || scaled.ui_scale() != 8 ||
+                scaled.render_size().width != 2276 ||
+                scaled.set_render_size(2560, 1440, sgl::ui_scale_unit) != S_OK ||
+                scaled.ui_scale() != sgl::ui_scale_unit) return 52;
+        }
         // Check the configured scaler through the complete presentation path on a 1440p display.
         if (monitor_width == 2560 && monitor_height == 1440) {
             wchar_t directory[MAX_PATH] = {}, filename[MAX_PATH] = {};

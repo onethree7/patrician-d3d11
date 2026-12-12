@@ -463,13 +463,13 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
     return S_OK;
 }
 
-HRESULT Presentation::set_render_size(UINT width, UINT height) noexcept {
-    if (!swap_chain_ || !is_supported_game_size({width, height}, ui_scale_)) return E_INVALIDARG;
+HRESULT Presentation::set_render_size(UINT width, UINT height, unsigned ui_scale) noexcept {
+    if (!swap_chain_ || !is_supported_game_size({width, height}, ui_scale)) return E_INVALIDARG;
     if (mode_ == DisplayMode::Windowed) {
         // A user-maximized or minimized window keeps its state; the frame is scaled into it.
         if (!IsIconic(window_) && !IsZoomed(window_)) {
             PresentLayout layout;
-            if (!PresentLayout::create({PresentView::ScaledSidebar}, {width, height}, ui_scale_, layout))
+            if (!PresentLayout::create({PresentView::ScaledSidebar}, {width, height}, ui_scale, layout))
                 return E_INVALIDARG;
             window_change_in_progress_ = true;
             const HRESULT placed = place_windowed_window(window_, layout.canvas.width, layout.canvas.height, true);
@@ -481,6 +481,7 @@ HRESULT Presentation::set_render_size(UINT width, UINT height) noexcept {
     }
     render_width_ = width;
     render_height_ = height;
+    ui_scale_ = ui_scale;
     return S_OK;
 }
 

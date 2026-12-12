@@ -34,7 +34,9 @@ public:
     HRESULT initialize(ID3D11Device* device, HWND window, UINT width, UINT height,
         DisplayMode mode = DisplayMode::Borderless) noexcept;
     HRESULT initialize_configured(ID3D11Device* device, HWND window, const std::filesystem::path& path, std::string& error);
-    HRESULT set_render_size(UINT width, UINT height) noexcept;
+    HRESULT set_render_size(UINT width, UINT height) noexcept { return set_render_size(width, height, ui_scale_); }
+    // Changes the game image size together with the ui scale it is laid out for; on failure both keep their values.
+    HRESULT set_render_size(UINT width, UINT height, unsigned ui_scale) noexcept;
     void close() noexcept;
     HRESULT draw(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
         Rect source_rect, Rect render_rect, const PresentFrame& frame = {}, const WindowCoverage& coverage = {}) noexcept;

@@ -50,7 +50,7 @@ public:
     void mark_palette_modified(void* id) noexcept;
     void forget(void* id) noexcept;
     HRESULT open_screen(HWND window, const std::filesystem::path& config, std::string& error);
-    HRESULT set_screen_size(DisplaySize size) noexcept;
+    HRESULT set_screen_size(DisplaySize size, unsigned ui_scale) noexcept;
     void close_screen() noexcept;
     void shutdown() noexcept;
     DisplaySize screen_size() const noexcept;
