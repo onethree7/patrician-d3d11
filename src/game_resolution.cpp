@@ -1049,8 +1049,8 @@ namespace {
 constexpr std::size_t frame_limiter_rva = 0xbd1a9;
 using FrameLimiterCode = std::array<std::uint8_t, 10>;
 constexpr FrameLimiterCode frame_limiter_original{0x83, 0xf9, 0x14, 0x73, 0x18, 0x2b, 0xc6, 0x83, 0xc0, 0x14};
-// A minimum frame time of 0 ms: only the Sleep(1) remains.
-constexpr FrameLimiterCode frame_limiter_removed{0x83, 0xf9, 0x00, 0x73, 0x18, 0x2b, 0xc6, 0x83, 0xc0, 0x00};
+// jmp 0x4bd1ba: skips both waits, the Sleep(1) after a late frame included, and reads the time.
+constexpr FrameLimiterCode frame_limiter_removed{0xeb, 0x0f, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
 
 // Whole milliseconds and Sleep cannot hold a rate such as 239 fps (4 ms plus the overshoot gave about 200), so a set
 // limit waits in sgl::pace_frame instead: call pace_frame / jmp 0x4bd1ba, where the game reads the time after its Sleep.
