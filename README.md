@@ -4,6 +4,10 @@
 
 **[Download the beta](https://github.com/onethree7/patrician-d3d11/releases)** · [Features](#features) · [Install](#install) · [Settings](#settings) · [Help](#help)
 
+![Frame rate with max_fps=0 before and after 0.7.1: main menu 518 and 3178 fps, Luebeck 210 and 614 fps](docs/images/fps-before-after.png)
+
+<sub>What I royally overlooked: `max_fps=0` removed the game's 50 FPS limit, but the game's limiter also sleeps for a millisecond after every frame that is already late. Without a limit, that is every frame. "Unlimited" therefore came with a mandatory nap from v0.1.0 to v0.7.0. Fixed in 0.7.1.</sub>
+
 ![Gdańsk in Patrician III at 2560×1440](docs/images/gdansk-2560x1440.jpg)
 
 <sub>Gdańsk at 2560×1440. GOG and Steam editions, Windows.</sub>
