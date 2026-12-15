@@ -29,10 +29,14 @@ bool equal_ascii(std::string_view value, std::string_view expected) {
 
 }
 
-bool sgl::is_supported_display_size(DisplaySize size) noexcept {
-    return (size.width == 1280 && size.height == 1024) || (size.width == 1600 && size.height == 900) ||
-        (size.width == 1920 && size.height == 1080) ||
-        (size.width == 2560 && size.height == 1440);
+std::string sgl::supported_display_size_list() {
+    std::string list;
+    for (std::size_t index = 0; index < supported_display_size_count; ++index) {
+        if (index) list += index + 1 == supported_display_size_count ? " or " : ", ";
+        list += std::to_string(supported_display_sizes[index].width) + "x" +
+            std::to_string(supported_display_sizes[index].height);
+    }
+    return list;
 }
 
 namespace {
@@ -171,7 +175,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
         const auto size = std::to_string(selected.size.width) + "x" + std::to_string(selected.size.height);
         error = (exists ? "high_res.ini sets the unsupported resolution " + size :
             "high_res.ini is missing, and the monitor resolution " + size + " is not a supported game resolution") +
-            "; set [display] width and height to 1280x1024, 1600x900, 1920x1080 or 2560x1440";
+            "; set [display] width and height to " + supported_display_size_list();
         return false;
     }
     config = selected;

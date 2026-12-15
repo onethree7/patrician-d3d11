@@ -1,5 +1,8 @@
 #include "game_resolution.hpp"
+#include "archive_reader.hpp"
+#include "archive_state.hpp"
 #include "diagnostics.hpp"
+#include "fast_forward_map.hpp"
 #include "unimplemented.hpp"
 
 #include <windows.h>
@@ -7,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -20,17 +24,24 @@ namespace {
 std::uint32_t game_width = 0, game_height = 0;
 std::uint8_t* game = nullptr;
 bool accelerated_map_loaded = false;
-sgl::DisplaySize accelerated_map_source{1280, 1024};
+sgl::DisplaySize accelerated_map_source = sgl::original_display_size;
 std::uint8_t* accelerated_map_layout = nullptr;
 std::uint8_t* accelerated_map_frame = nullptr;
 sgl::DisplaySize accelerated_map_layout_size{};
 HMODULE aim_map_module = nullptr;
 std::uint8_t* original_aim_map_decoder = nullptr;
 bool aim_map_hook_installed = false;
-std::array<std::vector<std::uint8_t>, 4> accelerated_map_assets;
-// The game size each map asset was made for: a ui scale change makes the others stale.
-std::array<sgl::DisplaySize, 4> accelerated_map_asset_sizes{};
-std::filesystem::path accelerated_map_directory;
+// The fast-forward map of one game size (the current one, see sgl::prepare_fast_forward_map) as an encoded BMP. Only
+// one is kept: the address space is tight, and a resolution or ui scale change prepares the next one.
+std::vector<std::uint8_t> accelerated_map_asset;
+sgl::DisplaySize accelerated_map_asset_size{};
+// The game size last prepared, and whether the loaded map was made from the game's own sea map. A map prepared before
+// the game opened its archive is made at its first use; a sea map that cannot be used leaves the game's 1280x1024 map,
+// resampled, in charge for the rest of the session.
+sgl::DisplaySize accelerated_map_prepared_size{};
+bool accelerated_map_generated = false;
+bool accelerated_map_generation_failed = false;
+std::filesystem::path game_folder;
 void* after_options = nullptr;
 void* before_scene = nullptr;
 void* after_scene = nullptr;
@@ -51,7 +62,6 @@ void* after_convoy_route = nullptr;
 void* skip_convoy_route = nullptr;
 void* original_selection_marker_draw = nullptr;
 void* original_fast_forward_layout = nullptr;
-std::uint32_t pending_resolution = 0;
 
 // The map renderer resolves each selected ship to its 16-bit convoy leader before this hook.
 // Its selection loop runs on the game thread and starts at index zero on every map redraw.
@@ -108,9 +118,45 @@ __declspec(naked) void selection_marker_hook() {
     }
 }
 
-constexpr std::array<sgl::DisplaySize, 4> supported_sizes = {{
-    {1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}
-}};
+constexpr auto& supported_sizes = sgl::supported_display_sizes;
+constexpr std::uint32_t resolution_count = static_cast<std::uint32_t>(sgl::supported_display_size_count);
+constexpr std::uint32_t original_resolution =
+    static_cast<std::uint32_t>(sgl::display_size_index(sgl::original_display_size));
+
+// The options' resolution row shows "<width> x <height>" for each supported size.
+using ResolutionLabel = std::array<char, 16>;
+
+constexpr ResolutionLabel make_resolution_label(sgl::DisplaySize size) noexcept {
+    ResolutionLabel label{};
+    std::size_t length = 0;
+    const auto append_number = [&](unsigned value) {
+        char digits[10]{};
+        std::size_t count = 0;
+        do { digits[count++] = static_cast<char>('0' + value % 10); value /= 10; } while (value);
+        while (count) label[length++] = digits[--count];
+    };
+    append_number(size.width);
+    for (const char c : {' ', 'x', ' '}) label[length++] = c;
+    append_number(size.height);
+    return label;
+}
+
+constexpr auto make_resolution_labels() noexcept {
+    std::array<ResolutionLabel, sgl::supported_display_size_count> labels{};
+    for (std::size_t index = 0; index < labels.size(); ++index)
+        labels[index] = make_resolution_label(supported_sizes[index]);
+    return labels;
+}
+
+constexpr auto resolution_labels = make_resolution_labels();
+static_assert(resolution_labels[original_resolution][0] == '1' && resolution_labels[original_resolution][11] == 0);
+// The label of the selected resolution, read by options_resolution_label_hook.
+const char* resolution_label = resolution_labels[original_resolution].data();
+
+// The sidebar filler (adapt_game_chrome) keeps 24 artwork rows at each end.
+constexpr unsigned sidebar_filler_edge = 24;
+static_assert(sgl::smallest_display_height() > sgl::sidebar_controls_height + 2 * sidebar_filler_edge);
+
 // Build identities. The GOG, Steam and p3-lib modloader executables are the same build: the Steam release wraps it in
 // a DRM section that decrypts .text at startup, and the modloader adds an import section. Their unchanged .rdata
 // section and link time identify the build; every patch still compares its own bytes in memory before writing.
@@ -125,25 +171,20 @@ constexpr std::array<std::uint8_t, 32> aim_text_sha256 = {
     0x22,0x7b,0xe0,0x5e,0xff,0x41,0x97,0x18,0x60,0x73,0x06,0xe0,0xca,0xa7,0x4d,0x8f};
 constexpr std::uint32_t aim_map_decode_call_rva = 0x2984;
 constexpr std::array<std::uint8_t, 5> aim_map_decode_call_original = {0xe8,0x47,0x16,0,0};
-constexpr char resolution_1280[] = "1280 x 1024";
-constexpr char resolution_1600[] = "1600 x 900";
-constexpr char resolution_1920[] = "1920 x 1080";
-constexpr char resolution_2560[] = "2560 x 1440";
-const char* const resolution_labels[] = {
-    resolution_1280, resolution_1600, resolution_1920, resolution_2560
-};
 
-// The game surface for a display size (narrower with ui_scale; see display_config).
-sgl::DisplaySize game_size(std::uint32_t index) noexcept {
-    return sgl::game_size_for_display(supported_sizes[index], sgl::active_ui_scale());
+// The supported display size whose game size at the active ui scale this is; the original size for any other.
+std::uint32_t resolution_index(std::uint32_t width, std::uint32_t height) noexcept {
+    const auto display = sgl::display_size_for_game({width, height}, sgl::active_ui_scale());
+    const auto index = sgl::display_size_index(display);
+    return index < resolution_count ? static_cast<std::uint32_t>(index) : original_resolution;
 }
 
-std::uint32_t resolution_index(std::uint32_t width, std::uint32_t height) noexcept {
-    for (std::uint32_t index = 0; index < supported_sizes.size(); ++index) {
-        const auto size = game_size(index);
-        if (size.width == width && size.height == height) return index;
-    }
-    return 0;
+// The resolution selected in the options' resolution row.
+std::uint32_t pending_resolution = original_resolution;
+
+void select_options_resolution(std::uint32_t index) noexcept {
+    pending_resolution = index < resolution_count ? index : original_resolution;
+    resolution_label = resolution_labels[pending_resolution].data();
 }
 
 // The options dialog's color depth row selects the ui scale: the renderer always outputs 32 bits. The title stays
@@ -163,7 +204,7 @@ void update_ui_scale_label() noexcept {
 }
 
 void begin_options_resolution() noexcept {
-    pending_resolution = resolution_index(game_width, game_height);
+    select_options_resolution(resolution_index(game_width, game_height));
     requested_ui_scale = sgl::effective_ui_scale(supported_sizes[pending_resolution], sgl::active_ui_scale());
     update_ui_scale_label();
 }
@@ -173,13 +214,13 @@ void discard_options_resolution() noexcept {
 }
 
 std::uint32_t __fastcall decrement_options_resolution(void* enumeration, void*) noexcept {
-    if (pending_resolution) --pending_resolution;
+    if (pending_resolution) select_options_resolution(pending_resolution - 1);
     update_ui_scale_label();
     return enumeration ? *reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(enumeration) + 4) : 0;
 }
 
 std::uint32_t __fastcall increment_options_resolution(void* enumeration, void*) noexcept {
-    if (pending_resolution + 1 < supported_sizes.size()) ++pending_resolution;
+    if (pending_resolution + 1 < resolution_count) select_options_resolution(pending_resolution + 1);
     update_ui_scale_label();
     return enumeration ? *reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(enumeration) + 4) : 0;
 }
@@ -278,7 +319,7 @@ std::uint32_t __fastcall options_button_hit_test(void* button, void* options) no
     if (options && button == options_bytes + 0x2a8) {
         const unsigned scale = selected_ui_scale();
         set_option_button_enabled(options_bytes + 0x2a8, pending_resolution != 0);
-        set_option_button_enabled(options_bytes + 0x390, pending_resolution + 1 < supported_sizes.size());
+        set_option_button_enabled(options_bytes + 0x390, pending_resolution + 1 < resolution_count);
         set_option_button_enabled(options_bytes + 0x478, scale > sgl::ui_scale_unit);
         set_option_button_enabled(options_bytes + 0x560,
             scale < sgl::max_ui_scale(supported_sizes[pending_resolution]));
@@ -372,22 +413,22 @@ __declspec(naked) void scene_resolution_after() {
 }
 
 std::uint32_t __cdecl layout_width() {
-    return std::min(*reinterpret_cast<std::uint32_t*>(game + 0x2dcce0), 1280u);
+    return std::min(*reinterpret_cast<std::uint32_t*>(game + 0x2dcce0), sgl::original_layout_width);
 }
 
 std::uint32_t __cdecl position_sidebar() {
     const auto width = *reinterpret_cast<std::uint32_t*>(game + 0x2dcce0);
-    if (width >= 1280) {
+    if (width >= sgl::original_layout_width) {
         auto* ui = *reinterpret_cast<std::uint8_t**>(game + 0x2cbb40);
         if (!ui) sgl::unimplemented("game resolution: missing city layout");
         auto** rectangles = *reinterpret_cast<std::uint8_t***>(ui + 0xa90 + 0xa0);
         if (!rectangles || !rectangles[0]) sgl::unimplemented("game resolution: missing city frame");
-        *reinterpret_cast<std::uint32_t*>(rectangles[0] + 8) = width - 284;
-        *reinterpret_cast<std::uint32_t*>(ui + 0xdf0 + 0x20) = width - 284;
+        *reinterpret_cast<std::uint32_t*>(rectangles[0] + 8) = width - sgl::sidebar_width;
+        *reinterpret_cast<std::uint32_t*>(ui + 0xdf0 + 0x20) = width - sgl::sidebar_width;
         auto** sidebar_rectangles = *reinterpret_cast<std::uint8_t***>(ui + 0xdf0 + 0xa0);
         if (!sidebar_rectangles || !sidebar_rectangles[0])
             sgl::unimplemented("game resolution: missing sidebar frame");
-        *reinterpret_cast<std::uint32_t*>(sidebar_rectangles[0] + 12) = game_height - 600;
+        *reinterpret_cast<std::uint32_t*>(sidebar_rectangles[0] + 12) = game_height - sgl::sidebar_controls_height;
     }
     return layout_width();
 }
@@ -525,10 +566,7 @@ __declspec(naked) void begin_options_resolution_hook() {
 
 __declspec(naked) void options_resolution_label_hook() {
     __asm {
-        push eax
-        mov eax, pending_resolution
-        mov edx, dword ptr [resolution_labels + eax * 4]
-        pop eax
+        mov edx, resolution_label
         jmp [after_resolution_label]
     }
 }
@@ -720,31 +758,22 @@ bool verified_executable(const std::filesystem::path& path) {
     return verified_section(path, executable_timestamp, ".rdata", executable_rdata_sha256);
 }
 
-bool read_map_asset(const std::filesystem::path& path, sgl::DisplaySize expected_size,
-    std::vector<std::uint8_t>& bytes) {
-    std::error_code error;
-    const auto file_size = std::filesystem::file_size(path, error);
-    constexpr std::uintmax_t maximum_asset_size = 32u * 1024u * 1024u;
-    if (error || file_size < 54 || file_size > maximum_asset_size || file_size > LONG_MAX) return false;
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return false;
-    std::vector<std::uint8_t> candidate(static_cast<std::size_t>(file_size));
-    if (!input.read(reinterpret_cast<char*>(candidate.data()), static_cast<std::streamsize>(candidate.size())) ||
-        static_cast<std::size_t>(input.gcount()) != candidate.size()) return false;
+constexpr std::size_t map_header_size = 54;
 
-    std::uint32_t dib_size = 0, width = 0, height = 0, pixel_offset = 0;
+// A bottom-up BMP of the expected size with 8-, 24- or 32-bit pixels inside the image.
+bool valid_map_header(const std::uint8_t* header, std::uintmax_t file_size, sgl::DisplaySize expected_size) noexcept {
+    std::uint32_t dib_size = 0, pixel_offset = 0;
+    std::int32_t width = 0, height = 0;
     std::uint16_t bits_per_pixel = 0;
-    std::memcpy(&pixel_offset, candidate.data() + 10, sizeof(pixel_offset));
-    std::memcpy(&dib_size, candidate.data() + 14, sizeof(dib_size));
-    std::memcpy(&width, candidate.data() + 18, sizeof(width));
-    std::memcpy(&height, candidate.data() + 22, sizeof(height));
-    std::memcpy(&bits_per_pixel, candidate.data() + 28, sizeof(bits_per_pixel));
-    if (candidate[0] != 'B' || candidate[1] != 'M' || dib_size < 40 ||
-        width != expected_size.width || height != expected_size.height ||
-        (bits_per_pixel != 8 && bits_per_pixel != 24 && bits_per_pixel != 32) ||
-        pixel_offset >= candidate.size()) return false;
-    bytes = std::move(candidate);
-    return true;
+    std::memcpy(&pixel_offset, header + 10, sizeof(pixel_offset));
+    std::memcpy(&dib_size, header + 14, sizeof(dib_size));
+    std::memcpy(&width, header + 18, sizeof(width));
+    std::memcpy(&height, header + 22, sizeof(height));
+    std::memcpy(&bits_per_pixel, header + 28, sizeof(bits_per_pixel));
+    return header[0] == 'B' && header[1] == 'M' && dib_size >= 40 && width > 0 && height > 0 &&
+        static_cast<std::uint32_t>(width) == expected_size.width &&
+        static_cast<std::uint32_t>(height) == expected_size.height &&
+        (bits_per_pixel == 8 || bits_per_pixel == 24 || bits_per_pixel == 32) && pixel_offset < file_size;
 }
 
 bool is_original_accelerated_map(const char* path, const std::uint8_t* data, long size) noexcept {
@@ -757,86 +786,98 @@ bool is_original_accelerated_map(const char* path, const std::uint8_t* data, lon
     std::uint32_t width = 0, height = 0;
     std::memcpy(&width, data + 18, sizeof(width));
     std::memcpy(&height, data + 22, sizeof(height));
-    return width == 1280 && height == 1024;
-}
-
-// The map asset of a supported display size at the current ui scale, or null.
-const std::vector<std::uint8_t>* map_asset(std::uint32_t index) noexcept {
-    const auto size = game_size(index);
-    const auto made_for = accelerated_map_asset_sizes[index];
-    if (accelerated_map_assets[index].empty() || made_for.width != size.width || made_for.height != size.height)
-        return nullptr;
-    return &accelerated_map_assets[index];
+    return width == sgl::original_display_size.width && height == sgl::original_display_size.height;
 }
 
 int __cdecl decode_accelerated_map(void* image, const char* path, std::uint8_t* data, long size) noexcept {
     using Decoder = int (__cdecl*)(void*, const char*, std::uint8_t*, long);
     auto original = reinterpret_cast<Decoder>(original_aim_map_decoder);
     if (!original) return 0;
-    const auto index = resolution_index(game_width, game_height);
-    if (sgl::image_decoder_active() || index == 0 || !is_original_accelerated_map(path, data, size))
+    const sgl::DisplaySize current{game_width, game_height};
+    if (sgl::image_decoder_active() || sgl::same_size(current, sgl::original_display_size) ||
+        !is_original_accelerated_map(path, data, size))
         return original(image, path, data, size);
 
-    const auto* asset = map_asset(index);
+    const auto* asset = sgl::fast_forward_map_asset(current);
     if (!asset) {
-        // This size has no map asset: decode the game's own map, as without the hook, and lay it out at its size.
+        // This size has no map: decode the game's own map, as without the hook, and lay it out at its size.
         const int result = original(image, path, data, size);
-        if (result) sgl::set_fast_forward_map_source_size({1280, 1024});
+        if (result) sgl::set_fast_forward_map_source_size(sgl::original_display_size);
         return result;
     }
     if (asset->size() > LONG_MAX) return 0;
     const int result = original(image, path, const_cast<std::uint8_t*>(asset->data()), static_cast<long>(asset->size()));
-    if (result) sgl::set_fast_forward_map_source_size(game_size(index));
+    if (result) sgl::set_fast_forward_map_source_size(current);
     return result;
 }
 
-// A 24-bit bottom-up BMP resampled (bilinear) to a smaller size, as a new 24-bit BMP.
+// A bottom-up 8-, 24- or 32-bit BMP resampled (bilinear, pixel centers mapped) to any size, as a new 24-bit BMP.
 bool resample_map_asset(const std::vector<std::uint8_t>& source, sgl::DisplaySize size, std::vector<std::uint8_t>& bytes) {
-    std::uint32_t pixel_offset = 0, width = 0;
+    if (source.size() < map_header_size || !size.width || !size.height) return false;
+    std::uint32_t pixel_offset = 0, dib_size = 0, width = 0, colors_used = 0;
     std::int32_t height = 0;
     std::uint16_t bits_per_pixel = 0;
     std::memcpy(&pixel_offset, source.data() + 10, sizeof(pixel_offset));
+    std::memcpy(&dib_size, source.data() + 14, sizeof(dib_size));
     std::memcpy(&width, source.data() + 18, sizeof(width));
     std::memcpy(&height, source.data() + 22, sizeof(height));
     std::memcpy(&bits_per_pixel, source.data() + 28, sizeof(bits_per_pixel));
-    const std::uint32_t source_pitch = (width * 3u + 3u) & ~3u;
-    if (bits_per_pixel != 24 || height <= 0 || size.width > width || size.height > static_cast<std::uint32_t>(height) ||
-        pixel_offset + static_cast<std::uint64_t>(source_pitch) * height > source.size()) return false;
+    std::memcpy(&colors_used, source.data() + 46, sizeof(colors_used));
+    if (width == 0 || height <= 0 || (bits_per_pixel != 8 && bits_per_pixel != 24 && bits_per_pixel != 32)) return false;
+    const std::uint32_t pixel_size = bits_per_pixel / 8u;
+    const std::uint64_t source_pitch = (static_cast<std::uint64_t>(width) * pixel_size + 3u) & ~3ull;
+    if (pixel_offset + source_pitch * static_cast<std::uint64_t>(height) > source.size()) return false;
+    // An 8-bit image's palette (BGRA entries) follows the info header.
+    const std::uint8_t* palette = nullptr;
+    if (bits_per_pixel == 8) {
+        const std::uint64_t palette_offset = 14ull + dib_size;
+        const std::uint64_t entries = colors_used ? colors_used : 256u;
+        if (entries > 256u || palette_offset + entries * 4u > pixel_offset) return false;
+        palette = source.data() + palette_offset;
+    }
     const std::uint32_t pitch = (size.width * 3u + 3u) & ~3u;
     const std::uint32_t image_size = pitch * size.height;
-    std::vector<std::uint8_t> out(54 + static_cast<std::size_t>(image_size));
+    std::vector<std::uint8_t> out(map_header_size + static_cast<std::size_t>(image_size));
     const auto put = [&](std::size_t at, std::uint32_t value, std::size_t length) { std::memcpy(out.data() + at, &value, length); };
     out[0] = 'B';
     out[1] = 'M';
     put(2, static_cast<std::uint32_t>(out.size()), 4);
-    put(10, 54, 4);
+    put(10, static_cast<std::uint32_t>(map_header_size), 4);
     put(14, 40, 4);
     put(18, size.width, 4);
     put(22, size.height, 4);
     put(26, 1, 2);
     put(28, 24, 2);
     put(34, image_size, 4);
-    // Rows are stored bottom-up in both images; the scale maps pixel centers.
+    const auto* pixels = source.data() + pixel_offset;
+    // The BGR color of a source pixel; rows are stored bottom-up in both images.
+    const auto color = [&](const std::uint8_t* row, std::uint32_t x) noexcept {
+        return palette ? palette + row[x] * 4u : row + static_cast<std::size_t>(x) * pixel_size;
+    };
+    const auto last_row = static_cast<std::uint32_t>(height) - 1;
     const double sx = static_cast<double>(width) / size.width;
     const double sy = static_cast<double>(height) / size.height;
-    const auto* pixels = source.data() + pixel_offset;
     for (std::uint32_t y = 0; y < size.height; ++y) {
         const double fy = (std::max)(0.0, (y + 0.5) * sy - 0.5);
-        const auto y0 = (std::min)(static_cast<std::uint32_t>(fy), static_cast<std::uint32_t>(height) - 1);
-        const auto y1 = (std::min)(y0 + 1, static_cast<std::uint32_t>(height) - 1);
+        const auto y0 = (std::min)(static_cast<std::uint32_t>(fy), last_row);
+        const auto y1 = (std::min)(y0 + 1, last_row);
         const double wy = fy - y0;
-        const auto* row0 = pixels + static_cast<std::size_t>(y0) * source_pitch;
-        const auto* row1 = pixels + static_cast<std::size_t>(y1) * source_pitch;
-        auto* row = out.data() + 54 + static_cast<std::size_t>(y) * pitch;
+        const auto* row0 = pixels + y0 * source_pitch;
+        const auto* row1 = pixels + y1 * source_pitch;
+        auto* row = out.data() + map_header_size + static_cast<std::size_t>(y) * pitch;
         for (std::uint32_t x = 0; x < size.width; ++x) {
             const double fx = (std::max)(0.0, (x + 0.5) * sx - 0.5);
             const auto x0 = (std::min)(static_cast<std::uint32_t>(fx), width - 1);
             const auto x1 = (std::min)(x0 + 1, width - 1);
             const double wx = fx - x0;
-            for (std::uint32_t c = 0; c < 3; ++c) {
-                const double top = row0[x0 * 3 + c] * (1 - wx) + row0[x1 * 3 + c] * wx;
-                const double bottom = row1[x0 * 3 + c] * (1 - wx) + row1[x1 * 3 + c] * wx;
-                row[x * 3 + c] = static_cast<std::uint8_t>(top * (1 - wy) + bottom * wy + 0.5);
+            const auto* a = color(row0, x0);
+            const auto* b = color(row0, x1);
+            const auto* c = color(row1, x0);
+            const auto* d = color(row1, x1);
+            for (std::uint32_t channel = 0; channel < 3; ++channel) {
+                const double top = a[channel] * (1 - wx) + b[channel] * wx;
+                const double bottom = c[channel] * (1 - wx) + d[channel] * wx;
+                row[x * 3 + channel] = static_cast<std::uint8_t>(top * (1 - wy) + bottom * wy + 0.5);
             }
         }
     }
@@ -844,66 +885,68 @@ bool resample_map_asset(const std::vector<std::uint8_t>& source, sgl::DisplaySiz
     return true;
 }
 
-// The map of a supported display size at its game size for the current ui scale, into its slot. A game size of a ui
-// scale has no file of its own; it gets the 2560x1440 map resampled, so the game's map layout and the renderer's map
-// texture use the same image. largest keeps that map between calls. On failure the slot is empty, which keeps the
-// game's own 1280x1024 map for that size (decode_accelerated_map and sgl::fast_forward_map_asset fall back), and
-// missing names the file that is missing or invalid.
-bool load_map_asset(std::uint32_t index, std::vector<std::uint8_t>& largest, std::filesystem::path& missing) {
-    const auto size = game_size(index);
-    auto& asset = accelerated_map_assets[index];
-    accelerated_map_asset_sizes[index] = size;
-    const auto path = accelerated_map_directory / (L"Vollansichtskarte" + std::to_wstring(size.width) + L".bmp");
-    if (read_map_asset(path, size, asset)) {
-        // DIAG(info)
-        sgl::log_line("fast-forward map %ux%u: %s (%zu bytes)", size.width, size.height, path.u8string().c_str(),
-            asset.size());
-        return true;
-    }
-    const auto largest_path = accelerated_map_directory / L"Vollansichtskarte2560.bmp";
-    if (size.width < supported_sizes[index].width &&
-            (!largest.empty() || read_map_asset(largest_path, {2560, 1440}, largest)) &&
-            resample_map_asset(largest, size, asset)) {
-        // DIAG(info)
-        sgl::log_line("fast-forward map %ux%u: resampled from %s", size.width, size.height,
-            largest_path.u8string().c_str());
-        return true;
-    }
-    asset.clear();
-    asset.shrink_to_fit();
-    // A ui-scaled size has no file of its own; the 2560 map it is resampled from is what is missing.
-    missing = size.width < supported_sizes[index].width ? largest_path : path;
-    // DIAG(fallback)
-    sgl::log_line("fast-forward map %ux%u: %s is missing or invalid; this size uses the game's 1280x1024 map",
-        size.width, size.height, missing.u8string().c_str());
-    return false;
+void release_map_asset() noexcept {
+    accelerated_map_asset.clear();
+    accelerated_map_asset.shrink_to_fit();
+    accelerated_map_asset_size = {};
+    accelerated_map_generated = false;
 }
 
-// One map per supported display size. Each size stands alone; fails only when no size has a map.
-bool load_accelerated_map_assets(const std::filesystem::path& executable, std::string& error) {
-    accelerated_map_directory = executable.parent_path() / L"renderer-assets" / L"fast-forward-map";
-    std::vector<std::uint8_t> largest;
-    std::string missing;
-    bool any = false;
-    for (std::uint32_t index = 1; index < supported_sizes.size(); ++index) {
-        std::filesystem::path source;
-        if (load_map_asset(index, largest, source)) {
-            any = true;
-        } else if (missing.find(source.u8string()) == std::string::npos) {
-            missing += "\n" + source.u8string();
+// Reads an image from the game's archive. False while the game has not opened its archive yet.
+bool read_game_image(const char* name, std::vector<std::uint8_t>& bytes) {
+    void* const archive = sgl::active_archive();
+    if (!archive || game_folder.empty()) return false;
+    sgl::ArchiveReader reader;
+    return SUCCEEDED(reader.initialize(game_folder / L"archiver.dll")) && SUCCEEDED(reader.read(archive, name, bytes));
+}
+
+// Makes the map of a game size from the game's own sea map (images/Vollansichtskarte.bmp in the game's archive, the
+// full-detail source of the original fast-forward map). False while the game's archive is not open yet, and when the
+// sea map cannot be used; the loaded map is then unchanged.
+bool generate_map_asset(sgl::DisplaySize size) {
+    if (!sgl::active_archive() || game_folder.empty() || accelerated_map_generation_failed) return false;
+    std::vector<std::uint8_t> map;
+    {
+        std::vector<std::uint8_t> sea_map;
+        if (!read_game_image("images/Vollansichtskarte.bmp", sea_map) ||
+            !sgl::build_fast_forward_map(sea_map, size, map)) {
+            accelerated_map_generation_failed = true;
+            // DIAG(fallback)
+            sgl::log_line("fast-forward map %ux%u: the game's sea map images/Vollansichtskarte.bmp could not be read "
+                "or is not the original 2400x1800 image; the game's 1280x1024 map is resampled instead",
+                size.width, size.height);
+            return false;
         }
     }
-    if (!any) {
-        error = "No fast-forward map in " + accelerated_map_directory.u8string() + " is present and valid:" + missing;
-        accelerated_map_assets = {};
-        return false;
-    }
-    if (!missing.empty()) {
-        // DIAG(startup)
-        sgl::report_startup_warning("loading renderer assets", ("These fast-forward maps are missing or invalid; "
-            "their resolutions show the game's original 1280x1024 map. Extract the release ZIP again." + missing).c_str());
-    }
+    accelerated_map_asset = std::move(map);
+    accelerated_map_asset_size = size;
+    accelerated_map_generated = true;
+    // DIAG(info)
+    sgl::log_line("fast-forward map %ux%u: made from the game's sea map", size.width, size.height);
     return true;
+}
+
+// Makes the map of a game size the loaded one: made from the game's sea map, or else the game's own 1280x1024 map
+// resampled to it. Nothing is loaded while the game's archive is not open; the map is then made at its first use.
+// When neither can be read, that size shows the game's own map at its original size.
+bool load_map_asset(sgl::DisplaySize size) {
+    release_map_asset();
+    if (!sgl::active_archive() || game_folder.empty()) return false;
+    if (generate_map_asset(size)) return true;
+    std::vector<std::uint8_t> original;
+    if (read_game_image("images/Vollansichtskarte1280.bmp", original) && original.size() >= map_header_size &&
+        valid_map_header(original.data(), original.size(), sgl::original_display_size) &&
+        resample_map_asset(original, size, accelerated_map_asset)) {
+        accelerated_map_asset_size = size;
+        // DIAG(fallback)
+        sgl::log_line("fast-forward map %ux%u: resampled from the game's 1280x1024 map", size.width, size.height);
+        return true;
+    }
+    release_map_asset();
+    // DIAG(fallback)
+    sgl::log_line("fast-forward map %ux%u: could not be made; this size uses the game's 1280x1024 map",
+        size.width, size.height);
+    return false;
 }
 
 bool install_aim_map_hook(const std::filesystem::path& executable, std::string& error) {
@@ -924,13 +967,14 @@ bool install_aim_map_hook(const std::filesystem::path& executable, std::string& 
         error = "Fast-forward map AIM.dll code does not match the verified original";
         return false;
     }
-    if (!load_accelerated_map_assets(executable, error)) return false;
+    game_folder = executable.parent_path();
+    accelerated_map_generation_failed = false;
 
     auto* const base = reinterpret_cast<std::uint8_t*>(module);
     auto* const call_site = base + aim_map_decode_call_rva;
     if (std::memcmp(call_site, aim_map_decode_call_original.data(), aim_map_decode_call_original.size()) != 0) {
         error = "Fast-forward map: AIM.dll decode call does not match the verified profile";
-        accelerated_map_assets = {};
+        release_map_asset();
         return false;
     }
     std::int32_t original_displacement = 0;
@@ -938,21 +982,21 @@ bool install_aim_map_hook(const std::filesystem::path& executable, std::string& 
     auto* const original = call_site + aim_map_decode_call_original.size() + original_displacement;
     if (original != base + 0x3fd0) {
         error = "Fast-forward map: AIM.dll decoder target does not match the verified profile";
-        accelerated_map_assets = {};
+        release_map_asset();
         return false;
     }
     const auto displacement = reinterpret_cast<std::intptr_t>(&decode_accelerated_map) -
         reinterpret_cast<std::intptr_t>(call_site + aim_map_decode_call_original.size());
     if (displacement < LONG_MIN || displacement > LONG_MAX) {
         error = "Fast-forward map: AIM.dll hook is outside the x86 relative-call range";
-        accelerated_map_assets = {};
+        release_map_asset();
         return false;
     }
 
     DWORD previous_protection = 0;
     if (!VirtualProtect(call_site, aim_map_decode_call_original.size(), PAGE_EXECUTE_READWRITE, &previous_protection)) {
         error = "Fast-forward map: cannot patch the verified AIM.dll decoder call";
-        accelerated_map_assets = {};
+        release_map_asset();
         return false;
     }
     const std::uint8_t opcode = 0xe8;
@@ -969,7 +1013,7 @@ bool install_aim_map_hook(const std::filesystem::path& executable, std::string& 
             VirtualProtect(call_site, aim_map_decode_call_original.size(), previous_protection, &discarded);
         }
         error = "Fast-forward map: could not finalize the AIM.dll decoder hook";
-        accelerated_map_assets = {};
+        release_map_asset();
         return false;
     }
     aim_map_module = module;
@@ -992,7 +1036,8 @@ void remove_aim_map_hook() noexcept {
     aim_map_hook_installed = false;
     aim_map_module = nullptr;
     original_aim_map_decoder = nullptr;
-    accelerated_map_assets = {};
+    release_map_asset();
+    accelerated_map_prepared_size = {};
 }
 }
 
@@ -1088,8 +1133,8 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
             return false;
         }
         // DIAG(startup)
-        sgl::report_startup_warning("installing the fast-forward map", (accelerated_map_error +
-            "\nEvery resolution shows the game's original 1280x1024 map.").c_str());
+        sgl::report_startup_warning("installing the fast-forward map",
+            ("Every resolution shows the game's original 1280x1024 map.\n" + accelerated_map_error).c_str());
     }
     std::int32_t fast_forward_layout_displacement = 0;
     std::memcpy(&fast_forward_layout_displacement, base + 0x12c6, sizeof(fast_forward_layout_displacement));
@@ -1125,6 +1170,7 @@ bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
     if (!FlushInstructionCache(GetCurrentProcess(), base + patch_start, patch_span) ||
         !VirtualProtect(base + patch_start, patch_span, code_protection, &discarded))
         sgl::unimplemented("game resolution: cannot finalize instruction patches");
+    prepare_fast_forward_map(size);
     return true;
 }
 
@@ -1148,31 +1194,33 @@ sgl::DisplaySize sgl::current_game_resolution() noexcept {
 }
 
 const std::vector<std::uint8_t>* sgl::fast_forward_map_asset(DisplaySize size) noexcept {
-    for (std::uint32_t index = 1; index < supported_sizes.size(); ++index) {
-        const auto candidate = game_size(index);
-        if (candidate.width == size.width && candidate.height == size.height) return map_asset(index);
+    // A map prepared before the game opened its archive is replaced by the generated one at its first use.
+    if (aim_map_hook_installed && !accelerated_map_generated && !accelerated_map_generation_failed &&
+        same_size(accelerated_map_prepared_size, size) && !same_size(size, original_display_size) && active_archive()) {
+        try {
+            load_map_asset(size);
+        } catch (...) {
+            release_map_asset();
+            accelerated_map_generation_failed = true;
+        }
     }
-    return nullptr;
+    return !accelerated_map_asset.empty() && same_size(accelerated_map_asset_size, size) ? &accelerated_map_asset :
+        nullptr;
 }
 
 void sgl::prepare_fast_forward_map(DisplaySize size) noexcept {
     if (!aim_map_hook_installed) return;
+    accelerated_map_prepared_size = size;
+    if (fast_forward_map_asset(size)) return;
+    // The original size shows the game's own map.
+    if (same_size(size, original_display_size)) {
+        release_map_asset();
+        return;
+    }
     try {
-        // Maps made for another ui scale are released first: the address space is tight.
-        for (std::uint32_t index = 1; index < supported_sizes.size(); ++index) {
-            if (map_asset(index) || accelerated_map_assets[index].empty()) continue;
-            accelerated_map_assets[index].clear();
-            accelerated_map_assets[index].shrink_to_fit();
-        }
-        for (std::uint32_t index = 1; index < supported_sizes.size(); ++index) {
-            const auto candidate = game_size(index);
-            if (candidate.width != size.width || candidate.height != size.height || map_asset(index)) continue;
-            std::vector<std::uint8_t> largest;
-            std::filesystem::path missing;
-            load_map_asset(index, largest, missing);
-            return;
-        }
+        load_map_asset(size);
     } catch (...) {
+        release_map_asset();
         // DIAG(fallback)
         sgl::log_line("fast-forward map %ux%u: could not be prepared; this size uses the game's 1280x1024 map",
             size.width, size.height);
@@ -1208,7 +1256,7 @@ void sgl::remove_game_resolution() noexcept {
     game = nullptr;
     accelerated_map_loaded = false;
     original_fast_forward_layout = nullptr;
-    accelerated_map_source = {1280, 1024};
+    accelerated_map_source = original_display_size;
     accelerated_map_layout = nullptr;
     accelerated_map_frame = nullptr;
     accelerated_map_layout_size = {};
@@ -1332,9 +1380,12 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
     if (!game || !name) return;
     if (_stricmp(name, "images/HauptscreenE1280.bmp") == 0) {
         if (image.width != 284 || image.height != 424) unexpected_chrome(name, image, 284, 424);
-        const auto height = size.width > 1280 ? size.height - 600 : 424u;
+        // Below its controls the sidebar fills the view's height; the buffer holds the tallest supported size so
+        // the pixels the game locked stay in place across resolution changes.
+        const auto height = size.width >= original_layout_width ? size.height - sidebar_controls_height : 424u;
         if (!image.pixels.empty()) {
-            const auto capacity = static_cast<std::uint64_t>(image.pitch) * 840u;
+            const auto capacity = static_cast<std::uint64_t>(image.pitch) *
+                (largest_display_height() - sidebar_controls_height);
             if (capacity > SIZE_MAX) sgl::unimplemented("game resolution: sidebar image capacity");
             try { image.pixels.reserve(static_cast<std::size_t>(capacity)); }
             catch (const std::bad_alloc&) { sgl::unimplemented("game resolution: sidebar image allocation"); }
@@ -1342,7 +1393,7 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
         }
         if (!image.pixels.empty()) {
             std::vector<std::uint8_t> pixels(static_cast<std::size_t>(image.pitch) * height);
-            constexpr unsigned edge = 24;
+            constexpr unsigned edge = sidebar_filler_edge;
             for (unsigned y = 0; y < height; ++y) {
                 const auto source_y = y < edge ? y : y >= height - edge ? image.height - (height - y) :
                     edge + (y - edge) * (image.height - 2 * edge) / (height - 2 * edge);
@@ -1357,11 +1408,11 @@ void sgl::adapt_game_chrome(const char* name, DecodedImage& image, DisplaySize s
     }
     if (_stricmp(name, "images/HauptscreenA1280.bmp") != 0) return;
     if (image.width != 996 || image.height != 42) unexpected_chrome(name, image, 996, 42);
-    const auto width = size.width > 1280 ? size.width - 284 : 996u;
+    const auto width = size.width >= original_layout_width ? size.width - sidebar_width : 996u;
     const auto pixel_size = bytes_per_pixel(image.format);
     const auto pitch = (width * pixel_size + 3u) & ~3u;
     if (!image.pixels.empty()) {
-        const auto maximum_pitch = (2560u * pixel_size + 3u) & ~3u;
+        const auto maximum_pitch = ((largest_display_width() - sidebar_width) * pixel_size + 3u) & ~3u;
         const auto capacity = static_cast<std::uint64_t>(maximum_pitch) * image.height;
         if (capacity > SIZE_MAX) sgl::unimplemented("game resolution: top bar image capacity");
         try { image.pixels.reserve(static_cast<std::size_t>(capacity)); }

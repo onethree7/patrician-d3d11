@@ -14,7 +14,7 @@ DirectDraw wrappers sit under the original renderer and scale its finished 1280�
 
 | | Original game | DirectDraw wrapper | **This renderer** |
 |---|:---:|:---:|:---:|
-| City and sea drawn at your resolution | ✗ | ✗ scaled image | **✓ up to 2560×1440** |
+| City and sea drawn at your resolution | ✗ | ✗ scaled image | **✓ up to 2560×1600** |
 | More of the city and the Baltic on screen | ✗ | ✗ | **✓** |
 | Larger interface over a sharp native world | ✗ | ✗ | **✓** |
 | Beyond the 50 FPS limit | ✗ | ✗ | **✓** |
@@ -24,7 +24,8 @@ DirectDraw wrappers sit under the original renderer and scale its finished 1280�
 
 ## Features
 
-- **Native widescreen**: 1600×900, 1920×1080 or 2560×1440, picked in the game options
+- **14 resolutions** from 1280×720 to 2560×1600 in 16:9, 16:10, 4:3, 5:4 and 21:9, picked in the game options
+- **Sharp fast-forward map at every size**, made from your game's own 2400×1800 sea map with its frame kept in proportion
 - **Interface scaling**: sidebar, top bar and game windows up to 2× while the world stays at native resolution
 - **Uncapped frame rate**: any limit from 10 to 1000 FPS, or none, with optional VSync and tearing support
 - **Borderless or resizable window**
@@ -62,6 +63,8 @@ Start the game, choose a resolution in the options and enter a city. That's it. 
 
 Resolution and interface scale are set in the game options; the interface scale is the `UI scale` row, which replaces the former color depth setting (the output is always 32-bit). Everything else lives in `high_res.ini` under `[display]`.
 
+Supported resolutions: 1280×720, 1280×800, 1280×960, 1280×1024, 1366×768, 1440×900, 1600×900, 1600×1200, 1680×1050, 1920×1080, 1920×1200, 2560×1080, 2560×1440 and 2560×1600. Larger sizes such as 3440×1440 or 3840×2160 are not offered, because the sea view would be larger than the game's 2400×1800 sea map. On such screens pick 2560×1080 (21:9) or 2560×1440 and 1920×1080 (4K); the renderer scales the image to fill the screen.
+
 | Setting | Values | Default |
 |---|---|---|
 | `mode` | `borderless` · `windowed` | `borderless` |
@@ -77,10 +80,17 @@ Resolution and interface scale are set in the game options; the interface scale 
 
 | Game resolution | Allowed values | Interface at the largest value |
 |---|---|---|
-| 1280×1024 | 1 | – |
+| 1280×720, 1280×800, 1280×960, 1280×1024 | 1 | – |
+| 1366×768 | up to 1.25 | 1093×614 |
+| 1440×900 | up to 1.5 | 960×600 |
 | 1600×900 | up to 1.5 | 1067×600 |
+| 1600×1200 | up to 2 | 800×600 |
+| 1680×1050 | up to 1.75 | 960×600 |
 | 1920×1080 | up to 1.75 | 1097×617 |
+| 1920×1200 | up to 2 | 960×600 |
+| 2560×1080 | up to 1.75 | 1463×617 |
 | 2560×1440 | up to 2.25 | 1138×640 |
+| 2560×1600 | up to 2.25 | 1138×711 |
 
 The options offer only the values the chosen resolution allows. An unsupported value in `high_res.ini` keeps the normal interface. Tooltips and ticker texts stay at native size.
 
@@ -102,9 +112,9 @@ The options offer only the values the chosen resolution allows. An unsupported v
 **Uninstall:** copy your backed-up `ddraw_Dll.dll` back into the game folder.
 
 <details>
-<summary>Updating from 0.2.x</summary>
+<summary>Updating from 0.6.x or older</summary>
 
-You can delete `renderer-assets\wqhd-side-fill`. Keep `renderer-assets` itself, because the renderer still uses its `fast-forward-map` folder.
+You can delete the `renderer-assets` folder. Since 0.7.0 the renderer makes the fast-forward map from your game's own sea map and reads nothing from that folder.
 
 </details>
 
@@ -148,7 +158,7 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Output: `build\Release\ddraw_Dll.dll`. For a local install, copy it into the game folder and the contents of `assets\` into `renderer-assets\`.
+Output: `build\Release\ddraw_Dll.dll`. For a local install, copy it into the game folder.
 
 Unit tests and the export check need no game files. To compare rendering against the original library, point CMake at a game folder containing the original `ddraw_Dll.dll`, `AIM.dll`, `archiver.dll` and `p2arch0_eng.cpr` (the comparisons are labelled `original` and need PowerShell 7):
 
@@ -163,4 +173,4 @@ ctest --test-dir build -C Release -L original --output-on-failure
 
 Source code: [Apache License 2.0](LICENSE). NVIDIA Image Scaling SDK files in `third_party/nis`: [MIT](third_party/nis/LICENSE). Include that notice when distributing a renderer binary.
 
-The fast-forward maps in `assets\` are derived from the *Patrician III* map and are excluded from that license. *Patrician III* is a trademark of its respective owners. This project is independent of them.
+*Patrician III* is a trademark of its respective owners. This project is independent of them.

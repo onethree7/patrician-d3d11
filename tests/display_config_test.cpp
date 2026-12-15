@@ -25,18 +25,16 @@ int main() {
     };
     sgl::DisplayConfig config{};
     std::string error;
-    constexpr std::array<std::array<unsigned, 2>, 4> supported = {{
-        {{1280, 1024}}, {{1600, 900}}, {{1920, 1080}}, {{2560, 1440}}
-    }};
-    for (const auto& resolution : supported) {
-        const auto configuration = "[display]\nwidth=" + std::to_string(resolution[0]) +
-            "\nheight=" + std::to_string(resolution[1]) + "\n";
+    for (const auto resolution : sgl::supported_display_sizes) {
+        const auto configuration = "[display]\nwidth=" + std::to_string(resolution.width) +
+            "\nheight=" + std::to_string(resolution.height) + "\n";
         if (!write(configuration.c_str()) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
-            config.size.width != resolution[0] || config.size.height != resolution[1] ||
+            config.size.width != resolution.width || config.size.height != resolution.height ||
             config.mode != sgl::DisplayMode::Borderless || config.upscaler != sgl::Upscaler::Nis ||
             config.nis_sharpness != 1) return 2;
     }
     for (const char* invalid : {"[display]\nwidth=800\nheight=600\n", "[display]\nwidth=1024\nheight=768\n",
+        "[display]\nwidth=1152\nheight=864\n", "[display]\nwidth=1280\nheight=1023\n",
         "[display]\nwidth=1920\n", "[display]\nwidth=1920\nheight=1081\n",
         "[display]\nwidth=1920\nwidth=1920\nheight=1080\n", "[display]\nwidth=1920x\nheight=1080\n",
         "[display]\nwidth=1920\nheight=1080\nextra=1\n", "[display]\nwidth 1920\nheight=1080\n",
@@ -74,7 +72,8 @@ int main() {
         {"[display]\nwidth=1920\nheight=1080\nextra=1\n", "high_res.ini line 4: unknown display setting 'extra'"},
         {"[display]\nwidth=1920\n", "high_res.ini requires [display] width and height"},
         {"[display]\nwidth=800\nheight=600\n", "high_res.ini sets the unsupported resolution 800x600; set [display] width "
-            "and height to 1280x1024, 1600x900, 1920x1080 or 2560x1440"},
+            "and height to 1280x720, 1280x800, 1280x960, 1280x1024, 1366x768, 1440x900, 1600x900, 1600x1200, 1680x1050, "
+            "1920x1080, 1920x1200, 2560x1080, 2560x1440 or 2560x1600"},
     };
     for (const auto& [text, expected] : messages) {
         if (!write(text) || sgl::display_config(GetDesktopWindow(), path, config, error) || error != expected) {
@@ -166,6 +165,20 @@ int main() {
     // The options offer each display the scales it can show.
     static_assert(sgl::max_ui_scale({2560, 1440}) == 9 && sgl::max_ui_scale({1920, 1080}) == 7 &&
         sgl::max_ui_scale({1600, 900}) == 6 && sgl::max_ui_scale({1280, 1024}) == sgl::ui_scale_unit);
+    // Displays only as wide as the original layout, or too short for 1.25x sidebar controls, are never scaled; the
+    // taller and wider sizes reach the largest scale their height allows.
+    static_assert(sgl::max_ui_scale({1280, 720}) == sgl::ui_scale_unit &&
+        sgl::max_ui_scale({1280, 960}) == sgl::ui_scale_unit && sgl::max_ui_scale({1366, 768}) == 5 &&
+        sgl::max_ui_scale({1440, 900}) == 6 && sgl::max_ui_scale({1600, 1200}) == 8 &&
+        sgl::max_ui_scale({1920, 1200}) == 8 && sgl::max_ui_scale({2560, 1080}) == 7 &&
+        sgl::max_ui_scale({2560, 1600}) == 9);
+    // Every supported size is its own game size at scale 1, and the options step through them in table order.
+    static_assert(sgl::display_size_for_game({1680, 1050}, sgl::ui_scale_unit).height == 1050 &&
+        sgl::display_size_index({1280, 720}) == 0 && sgl::display_size_index({2560, 1600}) == 13 &&
+        sgl::display_size_index({1024, 768}) == sgl::supported_display_size_count &&
+        !sgl::is_supported_display_size({3440, 1440}) && !sgl::is_supported_display_size({3840, 2160}) &&
+        sgl::largest_display_width() == 2560 && sgl::largest_display_height() == 1600 &&
+        sgl::smallest_display_height() == 720);
     // Only a display tall enough for the doubled sidebar controls makes the game surface smaller.
     static_assert(sgl::game_size_for_display({2560, 1440}, 8).width == 2276 &&
         sgl::game_size_for_display({2560, 1440}, 8).height == 1398);
@@ -214,7 +227,7 @@ int main() {
     const auto unchanged = read();
     CloseHandle(keep_destination_open);
     if (replaced_open_file || error.empty() || unchanged != saved) return 20;
-    if (sgl::save_display_config(path, {1920, 1200}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 15;
+    if (sgl::save_display_config(path, {1920, 1201}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 15;
     if (sgl::save_display_config(path, {1024, 768}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 17;
     if (sgl::save_display_config(path, {800, 600}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) || error.empty() || read() != saved) return 18;
     if (sgl::save_display_config(path, {1920, 1080}, static_cast<sgl::DisplayMode>(99), sgl::ui_scale_unit, error) ||

@@ -1,7 +1,10 @@
 #pragma once
 
 #include <windows.h>
+#include <climits>
+#include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 #include <string>
 
@@ -32,8 +35,6 @@ struct DisplayConfig {
     // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
     unsigned ui_scale = ui_scale_unit;
 };
-
-bool is_supported_display_size(DisplaySize size) noexcept;
 
 // The city and sea views place the game's sidebar at the right edge; its controls occupy the top 600 rows and the
 // rest is decorative filler (game_resolution).
@@ -81,7 +82,73 @@ constexpr DisplaySize game_size_for_display(DisplaySize display, unsigned ui_sca
         display.height - ui_scale_growth(top_bar_height, scale)};
 }
 
-inline constexpr DisplaySize supported_display_sizes[] = {{1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}};
+// The display sizes the renderer supports, in the order the game's options step through them (width, then height).
+// This table is the only list of supported sizes: high_res.ini validation, the options' resolution row, the game
+// layout buffers and the fast-forward maps (game_resolution) all follow it. Every size keeps at least the original
+// 1280-pixel layout width, which the widened sidebar and top bar layouts build on, and room below the top bar for
+// the sidebar controls. The sea map's view must fit inside the game's sea map image: a wider view (3440x1440 was
+// tried) shows the image framed in part of the view, with the rest left undrawn.
+inline constexpr DisplaySize supported_display_sizes[] = {
+    {1280, 720}, {1280, 800}, {1280, 960}, {1280, 1024}, {1366, 768}, {1440, 900}, {1600, 900}, {1600, 1200},
+    {1680, 1050}, {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {2560, 1600}};
+inline constexpr std::size_t supported_display_size_count = std::size(supported_display_sizes);
+// The game's own largest mode: its original layout, art and fast-forward map.
+inline constexpr DisplaySize original_display_size{1280, 1024};
+// The sea map (images/Vollansichtskarte.bmp) is drawn straight into the view area beside the sidebar and below the
+// top bar; the view cannot be larger than this image.
+inline constexpr DisplaySize sea_map_image_size{2400, 1800};
+
+constexpr bool same_size(DisplaySize a, DisplaySize b) noexcept {
+    return a.width == b.width && a.height == b.height;
+}
+
+constexpr bool is_supported_display_size(DisplaySize size) noexcept {
+    for (const auto display : supported_display_sizes)
+        if (same_size(display, size)) return true;
+    return false;
+}
+
+// The index of a supported display size in supported_display_sizes, or supported_display_size_count.
+constexpr std::size_t display_size_index(DisplaySize size) noexcept {
+    for (std::size_t index = 0; index < supported_display_size_count; ++index)
+        if (same_size(supported_display_sizes[index], size)) return index;
+    return supported_display_size_count;
+}
+
+constexpr unsigned largest_display_width() noexcept {
+    unsigned width = 0;
+    for (const auto display : supported_display_sizes) width = display.width > width ? display.width : width;
+    return width;
+}
+
+constexpr unsigned largest_display_height() noexcept {
+    unsigned height = 0;
+    for (const auto display : supported_display_sizes) height = display.height > height ? display.height : height;
+    return height;
+}
+
+constexpr unsigned smallest_display_height() noexcept {
+    unsigned height = UINT_MAX;
+    for (const auto display : supported_display_sizes) height = display.height < height ? display.height : height;
+    return height;
+}
+
+constexpr bool valid_display_size_table() noexcept {
+    for (std::size_t index = 0; index < supported_display_size_count; ++index) {
+        const auto display = supported_display_sizes[index];
+        if (display.width < original_layout_width || display.height < top_bar_height + sidebar_controls_height ||
+            display.width - sidebar_width > sea_map_image_size.width ||
+            display.height - top_bar_height > sea_map_image_size.height)
+            return false;
+        if (index) {
+            const auto previous = supported_display_sizes[index - 1];
+            if (previous.width > display.width || (previous.width == display.width && previous.height >= display.height))
+                return false;
+        }
+    }
+    return is_supported_display_size(original_display_size);
+}
+static_assert(valid_display_size_table(), "supported_display_sizes must be sorted, unique and fit the game layout");
 
 // The supported display size whose game size this is, or {0, 0}.
 constexpr DisplaySize display_size_for_game(DisplaySize game, unsigned ui_scale) noexcept {
@@ -95,6 +162,20 @@ constexpr DisplaySize display_size_for_game(DisplaySize game, unsigned ui_scale)
 constexpr bool is_supported_game_size(DisplaySize game, unsigned ui_scale) noexcept {
     return display_size_for_game(game, ui_scale).width != 0;
 }
+
+// At every ui scale each supported display has a game size of its own, so a game size identifies its display.
+constexpr bool unique_game_sizes() noexcept {
+    for (unsigned scale = ui_scale_unit; scale <= ui_scale_max; ++scale)
+        for (std::size_t a = 0; a < supported_display_size_count; ++a)
+            for (std::size_t b = a + 1; b < supported_display_size_count; ++b)
+                if (same_size(game_size_for_display(supported_display_sizes[a], scale),
+                        game_size_for_display(supported_display_sizes[b], scale))) return false;
+    return true;
+}
+static_assert(unique_game_sizes(), "two supported display sizes share a game size at some ui scale");
+
+// "1280x720, 1280x800, ... or 2560x1600", for messages.
+std::string supported_display_size_list();
 
 // The ui_scale in use: the configuration's when the screen opened, then the one last applied in the game's options
 // (ui_scale_unit before that).

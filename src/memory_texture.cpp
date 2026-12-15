@@ -361,13 +361,14 @@ bool is_fast_forward_map(const char* name) noexcept {
 // (game_resolution: fast_forward_map_asset), so both agree on its size.
 bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
     sgl::DisplaySize size, bool pixels, sgl::DecodedImage& image) noexcept {
-    if (!is_fast_forward_map(name) || size.width <= 1280) return false;
+    if (!is_fast_forward_map(name)) return false;
+    // The original 1280x1024 size has no asset and keeps the game's own map.
     const auto* asset = sgl::fast_forward_map_asset(size);
     if (!asset) return false;
     try {
         auto encoded = *asset;
         const auto result = pixels ? decoder.decode(name, encoded, image) : decoder.inspect(name, encoded, image);
-        // The QHD assets are true color, the others 8-bit.
+        // Shipped maps are 8-bit or true color; resampled maps are true color.
         const auto true_color_format = pixels ? sgl::ImageFormat::Bgr24 : sgl::ImageFormat::Bgra32;
         if (FAILED(result) || image.width != size.width || image.height != size.height ||
             (image.format != true_color_format && image.format != sgl::ImageFormat::Indexed8) ||
@@ -384,7 +385,8 @@ bool decode_wide_fast_forward_map(const char* name, sgl::ImageDecoder& decoder,
 
 void reserve_fast_forward_map_capacity(sgl::DecodedImage& image) {
     if (image.pixels.empty()) return;
-    image.pixels.reserve(2560u * 1440u * sgl::bytes_per_pixel(sgl::ImageFormat::Bgra32));
+    image.pixels.reserve(static_cast<std::size_t>(sgl::largest_display_width()) * sgl::largest_display_height() *
+        sgl::bytes_per_pixel(sgl::ImageFormat::Bgra32));
 }
 
 // Decodes a texture resource (pixels) or reads its layout only, for the given game size: the fast-forward map is its
@@ -2783,7 +2785,8 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
             (width == static_cast<int>(source_texture->image.width) &&
                 height == static_cast<int>(source_texture->image.height))) &&
         source_texture->image.width == target_texture->image.width &&
-        source_texture->image.height == target_texture->image.height && target_texture->image.width > 1280 &&
+        source_texture->image.height == target_texture->image.height &&
+        !sgl::same_size({target_texture->image.width, target_texture->image.height}, sgl::original_display_size) &&
         is_screen_texture(render_destination) && is_fast_forward_map(source_texture->name.c_str());
     // A source rectangle beyond the image makes the original read memory after the pixels, which has no defined
     // result. The part inside the image is drawn, with the destination shortened in proportion.
