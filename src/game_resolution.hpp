@@ -30,8 +30,9 @@ bool refresh_accelerated_map_layout() noexcept;
 void remove_game_resolution() noexcept;
 // Widens the City Map's bottom band by one pixel in the verified executable (city_bottom_band.cpp); once per process.
 void patch_city_bottom_band() noexcept;
-// Rewrites the minimum frame time of the game's frame limiter (FUN_004bd180, originally 20 ms). No value restores
-// the original limiter. Requires an installed game resolution binding; a no-op for programs without one.
+// Sets the game's frame limiter (FUN_004bd180, originally a minimum of 20 ms per frame): 0 removes the minimum, a rate
+// replaces its wait with sgl::pace_frame and no value restores the original. Requires an installed game resolution
+// binding; a no-op for programs without one.
 bool set_game_frame_limit(std::optional<unsigned> max_fps) noexcept;
 // True while the verified GOG executable's in-memory bindings are installed.
 bool game_binding_active() noexcept;

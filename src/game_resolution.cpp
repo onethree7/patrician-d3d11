@@ -3,6 +3,7 @@
 #include "archive_state.hpp"
 #include "diagnostics.hpp"
 #include "fast_forward_map.hpp"
+#include "frame_pacer.hpp"
 #include "unimplemented.hpp"
 
 #include <windows.h>
@@ -1046,21 +1047,32 @@ namespace {
 // otherwise Sleep(1). The accumulated timeGetTime delta drives game time, so the limit sets the frame rate only.
 // Bytes: cmp ecx, 20 / jae +0x18 / sub eax, esi / add eax, 20.
 constexpr std::size_t frame_limiter_rva = 0xbd1a9;
-constexpr std::array<std::uint8_t, 10> frame_limiter_original{0x83, 0xf9, 0x14, 0x73, 0x18, 0x2b, 0xc6, 0x83, 0xc0, 0x14};
-constexpr std::size_t frame_limiter_compare = 2;
-constexpr std::size_t frame_limiter_sleep = 9;
+using FrameLimiterCode = std::array<std::uint8_t, 10>;
+constexpr FrameLimiterCode frame_limiter_original{0x83, 0xf9, 0x14, 0x73, 0x18, 0x2b, 0xc6, 0x83, 0xc0, 0x14};
+// A minimum frame time of 0 ms: only the Sleep(1) remains.
+constexpr FrameLimiterCode frame_limiter_removed{0x83, 0xf9, 0x00, 0x73, 0x18, 0x2b, 0xc6, 0x83, 0xc0, 0x00};
 
-bool write_frame_limit(std::uint8_t* base, std::uint8_t milliseconds) noexcept {
+// Whole milliseconds and Sleep cannot hold a rate such as 239 fps (4 ms plus the overshoot gave about 200), so a set
+// limit waits in sgl::pace_frame instead: call pace_frame / jmp 0x4bd1ba, where the game reads the time after its Sleep.
+FrameLimiterCode paced_frame_limiter(const std::uint8_t* code) noexcept {
+    FrameLimiterCode paced{0xe8, 0, 0, 0, 0, 0xeb, 0x0a, 0x90, 0x90, 0x90};
+    const auto offset = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&sgl::pace_frame) -
+        reinterpret_cast<std::uintptr_t>(code + 5));
+    std::memcpy(paced.data() + 1, &offset, sizeof(offset));
+    return paced;
+}
+
+bool write_frame_limiter(std::uint8_t* base, const FrameLimiterCode& replacement) noexcept {
     auto* const code = base + frame_limiter_rva;
-    std::array<std::uint8_t, 10> current{};
+    FrameLimiterCode current{};
     std::memcpy(current.data(), code, current.size());
-    current[frame_limiter_compare] = current[frame_limiter_sleep] = frame_limiter_original[frame_limiter_compare];
-    if (current != frame_limiter_original) return false;
+    if (current != frame_limiter_original && current != frame_limiter_removed && current != paced_frame_limiter(code))
+        return false;
     DWORD protection = 0, discarded = 0;
-    if (!VirtualProtect(code, frame_limiter_original.size(), PAGE_EXECUTE_READWRITE, &protection)) return false;
-    code[frame_limiter_compare] = code[frame_limiter_sleep] = milliseconds;
-    const bool flushed = FlushInstructionCache(GetCurrentProcess(), code, frame_limiter_original.size()) != FALSE;
-    return VirtualProtect(code, frame_limiter_original.size(), protection, &discarded) && flushed;
+    if (!VirtualProtect(code, replacement.size(), PAGE_EXECUTE_READWRITE, &protection)) return false;
+    std::memcpy(code, replacement.data(), replacement.size());
+    const bool flushed = FlushInstructionCache(GetCurrentProcess(), code, replacement.size()) != FALSE;
+    return VirtualProtect(code, replacement.size(), protection, &discarded) && flushed;
 }
 }
 
@@ -1068,12 +1080,11 @@ bool sgl::game_binding_active() noexcept { return game != nullptr; }
 
 bool sgl::set_game_frame_limit(std::optional<unsigned> max_fps) noexcept {
     if (!game) return true;
-    std::uint8_t milliseconds = frame_limiter_original[frame_limiter_compare];
-    if (max_fps) {
-        if (*max_fps != 0 && (*max_fps < 10 || *max_fps > 1000)) return false;
-        milliseconds = *max_fps ? static_cast<std::uint8_t>((1000u + *max_fps / 2) / *max_fps) : 0;
-    }
-    return write_frame_limit(game, milliseconds);
+    if (!max_fps) return write_frame_limiter(game, frame_limiter_original);
+    if (*max_fps == 0) return write_frame_limiter(game, frame_limiter_removed);
+    if (*max_fps < 10 || *max_fps > 1000) return false;
+    set_frame_pace(*max_fps);
+    return write_frame_limiter(game, paced_frame_limiter(game + frame_limiter_rva));
 }
 
 bool sgl::install_game_resolution(DisplaySize size, std::string& error) {
@@ -1240,7 +1251,7 @@ void sgl::set_fast_forward_map_source_size(DisplaySize size) noexcept {
 
 void sgl::remove_game_resolution() noexcept {
     if (!game) return;
-    write_frame_limit(game, frame_limiter_original[frame_limiter_compare]);
+    write_frame_limiter(game, frame_limiter_original);
     remove_aim_map_hook();
     DWORD protection = 0, discarded = 0;
     if (!VirtualProtect(game + patch_start, patch_span, PAGE_EXECUTE_READWRITE, &protection))

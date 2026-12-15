@@ -23,7 +23,7 @@ struct DisplayConfig {
     DisplaySize size{};
     DisplayMode mode = DisplayMode::Borderless;
     // [display] max_fps: absent keeps the game's own 50 fps limiter; 0 removes it (presentation still waits for
-    // vertical blank unless vsync=0); 10..1000 sets the limiter's minimum frame time to the nearest millisecond.
+    // vertical blank unless vsync=0); 10..1000 holds that frame rate (sgl::pace_frame).
     std::optional<unsigned> max_fps;
     // [display] vsync: 1 (default) waits for vertical blank; 0 presents without waiting and permits tearing
     // when supported by the system.
