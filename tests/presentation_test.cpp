@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -279,6 +280,56 @@ int main() {
                 FAILED(nis.draw(context.Get(), compositor, pattern_view.Get(), whole, whole))) return 46;
             if (read_pixel(device.Get(), context.Get(), nis.back_buffer(), 1001, 1001) == filtered) return 47;
             nis.close();
+        }
+        // Alt+Enter must not reach DXGI's own fullscreen switch: a tearing present is invalid in exclusive fullscreen.
+        for (const char* mode : {"windowed", "borderless"}) {
+            wchar_t directory[MAX_PATH] = {}, filename[MAX_PATH] = {};
+            if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"p3d", 0, filename)) return 53;
+            const std::filesystem::path config_path(filename);
+            std::ofstream(config_path, std::ios::binary | std::ios::trunc)
+                << "[display]\nwidth=1280\nheight=1024\nmode=" << mode << "\nvsync=0\n";
+            sgl::Presentation configured;
+            std::string config_error;
+            const HRESULT initialized = configured.initialize_configured(device.Get(), window, config_path, config_error);
+            std::error_code remove_error;
+            std::filesystem::remove(config_path, remove_error);
+            if (FAILED(initialized)) return 54;
+            ShowWindow(window, SW_SHOW);
+            SetForegroundWindow(window);
+            const auto draw_and_present = [&] {
+                const HRESULT drawn = configured.draw(context.Get(), compositor, source.Get(), {0, 0, 2, 2},
+                    {0, 0, 1280, 1024});
+                return FAILED(drawn) ? drawn : configured.present();
+            };
+            const auto pump = [] {
+                MSG message = {};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+            };
+            pump();
+            if (FAILED(draw_and_present())) return 55;
+            RECT before = {}, after = {};
+            if (!GetWindowRect(window, &before)) return 56;
+            const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+            constexpr LPARAM alt_held = 1 | (0x1c << 16) | (1 << 29);
+            if (!PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, alt_held)) return 57;
+            for (int frame = 0; frame < 10; ++frame) {
+                pump();
+                const HRESULT presented = draw_and_present();
+                if (FAILED(presented)) {
+                    std::fprintf(stderr, "Present after Alt+Enter (%s): 0x%08lX\n", mode,
+                        static_cast<unsigned long>(presented));
+                    // DXGI raises an exception when a swap chain is released in exclusive fullscreen.
+                    std::_Exit(58);
+                }
+                Sleep(20);
+            }
+            if (!GetWindowRect(window, &after) || !EqualRect(&before, &after) ||
+                GetWindowLongPtrW(window, GWL_STYLE) != style) {
+                std::fprintf(stderr, "Alt+Enter changed the %s window\n", mode);
+                std::_Exit(59);
+            }
+            configured.close();
+            ShowWindow(window, SW_HIDE);
         }
         constexpr std::array<std::array<UINT, 2>, 4> resolutions = {{
             {1280, 1024}, {1600, 900}, {1920, 1080}, {2560, 1440}

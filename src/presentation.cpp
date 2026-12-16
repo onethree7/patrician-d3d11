@@ -408,10 +408,6 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
     desc.Windowed = TRUE;
     desc.SwapEffect = tearing_supported ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD;
     desc.Flags = tearing_supported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
-    if (tearing_supported) {
-        hr = factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
-        if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
-    }
     ComPtr<IDXGISwapChain> chain;
     hr = factory->CreateSwapChain(device, &desc, &chain);
     // Some D3D11 translation layers under Wine report tearing support but create no flip-model swap chain; the bitblt
@@ -427,6 +423,13 @@ HRESULT Presentation::initialize(ID3D11Device* device, HWND window, UINT width, 
         hr = factory->CreateSwapChain(device, &desc, &chain);
     }
     if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
+    // DXGI's own Alt+Enter would put the chain into exclusive fullscreen, where a tearing present is invalid. The
+    // association only holds when it is made after the swap chain.
+    const HRESULT association = factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER);
+    if (FAILED(association)) {
+        // DIAG(fallback)
+        log_line("disabling DXGI's Alt+Enter failed (0x%08lX)", static_cast<unsigned long>(association));
+    }
     ComPtr<ID3D11Texture2D> back_buffer;
     hr = chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer));
     if (FAILED(hr)) { restore_window(window, original_style, original_extended_style, original_window_rect); return hr; }
