@@ -28,7 +28,7 @@ DirectDraw wrappers sit under the original renderer and scale its finished 1280�
 - **Sharp fast-forward map at every size**, made from your game's own 2400×1800 sea map with its frame kept in proportion
 - **Interface scaling**: sidebar, top bar and game windows up to 2× while the world stays at native resolution
 - **Uncapped frame rate**: any limit from 10 to 1000 FPS, or none, with optional VSync and tearing support
-- **Borderless or resizable window**
+- **Borderless or resizable window**, switched with Alt+Enter while the game runs
 - **NVIDIA Image Scaling** when a lower game resolution fills a larger screen
 - **FPS and frame-time overlay**
 - **Drop-in**: GOG, Steam and the P3Modding modloader, one DLL, no exe patch

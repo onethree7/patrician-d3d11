@@ -1267,8 +1267,7 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
             sgl::log_line("frame limit not applied: the game's frame limiter does not match the verified executable");
         water_effect::install();
         // Not fatal: without it the window still works, but the game can move it, keep it topmost and hold capture.
-        if (!sgl::install_game_window_binding(window,
-                surface_renderer.display_mode() == sgl::DisplayMode::Borderless))
+        if (!sgl::install_game_window_binding(window))
             // DIAG(fallback)
             sgl::log_line("cannot bind the game's window placement, capture and cursor calls");
         const auto output = surface_renderer.output_size();

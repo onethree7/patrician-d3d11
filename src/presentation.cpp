@@ -33,7 +33,7 @@ HRESULT size_window_to_monitor(HWND window, RECT& output_rect) noexcept {
     if (!previous_style && error != ERROR_SUCCESS) return HRESULT_FROM_WIN32(error);
     if (previous_style & WS_CHILD) return E_INVALIDARG;
 
-    const LONG_PTR borderless_style = (previous_style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW)) | WS_POPUP;
+    const LONG_PTR borderless_style = (previous_style & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP;
     SetLastError(ERROR_SUCCESS);
     const LONG_PTR replaced_style = SetWindowLongPtrW(window, GWL_STYLE, borderless_style);
     error = GetLastError();
@@ -234,6 +234,13 @@ LRESULT CALLBACK Presentation::window_subclass_proc(HWND window, UINT message, W
         presentation->window_change_in_progress_ = true;
         SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         presentation->window_change_in_progress_ = false;
+    }
+
+    // Alt+Enter switches the mode once per press (bit 30: key repeat). The game takes its WM_SYSKEYUP for a pressed Enter
+    // and opens the chat line; its WM_SYSCHAR would sound the system beep.
+    if ((message == WM_SYSKEYDOWN || message == WM_SYSKEYUP || message == WM_SYSCHAR) && wparam == VK_RETURN) {
+        if (message == WM_SYSKEYDOWN && !(lparam & (1 << 30))) presentation->toggle_display_mode();
+        return 0;
     }
 
     if (presentation->mode_ == DisplayMode::Windowed) {
@@ -475,17 +482,41 @@ HRESULT Presentation::set_render_size(UINT width, UINT height, unsigned ui_scale
             if (!PresentLayout::create({PresentView::ScaledSidebar}, {width, height}, ui_scale, layout))
                 return E_INVALIDARG;
             window_change_in_progress_ = true;
-            const HRESULT placed = place_windowed_window(window_, layout.canvas.width, layout.canvas.height, true);
+            // A window coming from borderless mode has no position to keep.
+            const HRESULT placed = place_windowed_window(window_, layout.canvas.width, layout.canvas.height,
+                (GetWindowLongPtrW(window_, GWL_STYLE) & WS_THICKFRAME) != 0);
             window_change_in_progress_ = false;
             if (FAILED(placed)) return placed;
         }
-        const HRESULT synced = sync_windowed_buffers();
+        const HRESULT synced = sync_buffers();
         if (FAILED(synced)) return synced;
     }
     render_width_ = width;
     render_height_ = height;
     ui_scale_ = ui_scale;
     return S_OK;
+}
+
+void Presentation::toggle_display_mode() noexcept {
+    const DisplayMode previous = mode_;
+    for (; revealed_cursor_count_; --revealed_cursor_count_) ShowCursor(FALSE);
+    HRESULT hr = S_OK;
+    if (previous == DisplayMode::Windowed) {
+        mode_ = DisplayMode::Borderless;
+        window_change_in_progress_ = true;
+        hr = size_window_to_monitor(window_, output_rect_);
+        window_change_in_progress_ = false;
+        // The game captures only once (FUN_004c0d30) and took the refused capture of windowed mode for it.
+        if (SUCCEEDED(hr)) SetCapture(window_);
+    } else {
+        mode_ = DisplayMode::Windowed;
+        if (GetCapture() == window_) ReleaseCapture();
+        hr = set_render_size(render_width_, render_height_);
+    }
+    if (SUCCEEDED(hr)) return;
+    mode_ = previous;
+    // DIAG(fallback)
+    log_line("switching between windowed and borderless failed (0x%08lX)", static_cast<unsigned long>(hr));
 }
 
 HRESULT Presentation::create_back_buffer() noexcept {
@@ -501,9 +532,9 @@ HRESULT Presentation::create_back_buffer() noexcept {
     return S_OK;
 }
 
-// Matches the swap chain to the current client area; the user may move, resize or maximize the window.
-HRESULT Presentation::sync_windowed_buffers() noexcept {
-    if (mode_ != DisplayMode::Windowed || !window_ || !swap_chain_ || !device_) return E_UNEXPECTED;
+// Matches the swap chain to the current client area; the user may move, resize or maximize the window or switch the mode.
+HRESULT Presentation::sync_buffers() noexcept {
+    if (!window_ || !swap_chain_ || !device_) return E_UNEXPECTED;
     RECT client = {};
     if (!GetClientRect(window_, &client)) return HRESULT_FROM_WIN32(GetLastError());
     const UINT width = static_cast<UINT>(std::max<LONG>(0, client.right - client.left));
@@ -826,11 +857,9 @@ HRESULT Presentation::draw(ID3D11DeviceContext* context, Compositor& compositor,
     ComPtr<ID3D11Device> context_device;
     context->GetDevice(&context_device);
     if (context_device.Get() != device_.Get()) return E_INVALIDARG;
-    if (mode_ == DisplayMode::Windowed) {
-        if (IsIconic(window_)) return S_FALSE;
-        const HRESULT synced = sync_windowed_buffers();
-        if (FAILED(synced)) return synced;
-    }
+    if (mode_ == DisplayMode::Windowed && IsIconic(window_)) return S_FALSE;
+    const HRESULT synced = sync_buffers();
+    if (FAILED(synced)) return synced;
     PresentLayout layout;
     if (!PresentLayout::create(frame, {render_width_, render_height_}, ui_scale_, layout)) return E_INVALIDARG;
     ScreenTransform transform;

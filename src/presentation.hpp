@@ -56,7 +56,8 @@ private:
     static LRESULT CALLBACK window_subclass_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
         UINT_PTR subclass_id, DWORD_PTR reference_data) noexcept;
     HRESULT create_back_buffer() noexcept;
-    HRESULT sync_windowed_buffers() noexcept;
+    void toggle_display_mode() noexcept;
+    HRESULT sync_buffers() noexcept;
     HRESULT draw_layout(ID3D11DeviceContext* context, Compositor& compositor, ID3D11ShaderResourceView* source,
         const PresentLayout& layout, const ScreenTransform& transform, PresentView view,
         const WindowCoverage& coverage) noexcept;

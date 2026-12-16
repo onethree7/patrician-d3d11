@@ -281,7 +281,8 @@ int main() {
             if (read_pixel(device.Get(), context.Get(), nis.back_buffer(), 1001, 1001) == filtered) return 47;
             nis.close();
         }
-        // Alt+Enter must not reach DXGI's own fullscreen switch: a tearing present is invalid in exclusive fullscreen.
+        // Alt+Enter switches between the modes and back, and must not reach DXGI's own fullscreen switch: a tearing
+        // present is invalid in exclusive fullscreen.
         for (const char* mode : {"windowed", "borderless"}) {
             wchar_t directory[MAX_PATH] = {}, filename[MAX_PATH] = {};
             if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"p3d", 0, filename)) return 53;
@@ -309,25 +310,34 @@ int main() {
             if (FAILED(draw_and_present())) return 55;
             RECT before = {}, after = {};
             if (!GetWindowRect(window, &before)) return 56;
-            const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
             constexpr LPARAM alt_held = 1 | (0x1c << 16) | (1 << 29);
-            if (!PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, alt_held)) return 57;
-            for (int frame = 0; frame < 10; ++frame) {
-                pump();
-                const HRESULT presented = draw_and_present();
-                if (FAILED(presented)) {
-                    std::fprintf(stderr, "Present after Alt+Enter (%s): 0x%08lX\n", mode,
-                        static_cast<unsigned long>(presented));
-                    // DXGI raises an exception when a swap chain is released in exclusive fullscreen.
-                    std::_Exit(58);
+            for (int press = 0; press < 2; ++press) {
+                const bool to_windowed = configured.display_mode() == sgl::DisplayMode::Borderless;
+                // The second message is a key repeat and switches nothing.
+                if (!PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, alt_held) ||
+                    !PostMessageW(window, WM_SYSKEYDOWN, VK_RETURN, alt_held | (1 << 30))) return 57;
+                for (int frame = 0; frame < 10; ++frame) {
+                    pump();
+                    const HRESULT presented = draw_and_present();
+                    if (FAILED(presented)) {
+                        std::fprintf(stderr, "Present after Alt+Enter (%s, press %d): 0x%08lX\n", mode, press + 1,
+                            static_cast<unsigned long>(presented));
+                        // DXGI raises an exception when a swap chain is released in exclusive fullscreen.
+                        std::_Exit(58);
+                    }
+                    Sleep(20);
                 }
-                Sleep(20);
+                const SIZE expected = to_windowed ? expected_windowed_client(window, 1280, 1024) :
+                    SIZE{monitor_width, monitor_height};
+                if ((configured.display_mode() == sgl::DisplayMode::Windowed) != to_windowed ||
+                    has_windowed_frame(window) != to_windowed || !client_is(window, expected) ||
+                    (GetCapture() == window) == to_windowed ||
+                    !output_is(configured, expected) || configured.render_size().width != 1280) {
+                    std::fprintf(stderr, "Alt+Enter did not switch the mode (%s, press %d)\n", mode, press + 1);
+                    std::_Exit(59);
+                }
             }
-            if (!GetWindowRect(window, &after) || !EqualRect(&before, &after) ||
-                GetWindowLongPtrW(window, GWL_STYLE) != style) {
-                std::fprintf(stderr, "Alt+Enter changed the %s window\n", mode);
-                std::_Exit(59);
-            }
+            if (!GetWindowRect(window, &after) || !EqualRect(&before, &after)) return 60;
             configured.close();
             ShowWindow(window, SW_HIDE);
         }
