@@ -69,7 +69,8 @@ file(WRITE "${generated_definition}" "${definition}")
 
 add_library(PatricianSGL SHARED src/unimplemented.cpp src/archive_state.cpp src/color_key.cpp src/texture_info.cpp src/memory_texture.cpp src/mouse_input_transform.cpp src/legacy_render_state.cpp "${generated_source}" "${generated_definition}")
 target_include_directories(PatricianSGL PRIVATE src)
-target_sources(PatricianSGL PRIVATE src/game_resolution.cpp src/frame_pacer.cpp src/game_window_binding.cpp src/city_bottom_band.cpp)
+target_sources(PatricianSGL PRIVATE src/game_resolution.cpp src/frame_pacer.cpp src/game_window_binding.cpp src/city_bottom_band.cpp
+    src/import_slot.cpp src/video_launch.cpp)
 target_compile_features(PatricianSGL PRIVATE cxx_std_17)
 target_compile_definitions(PatricianSGL PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(PatricianSGL PRIVATE /W4 /WX /permissive-)
@@ -238,6 +239,7 @@ if(BUILD_TESTING)
     add_executable(game_window_binding_test
         tests/game_window_binding_test.cpp
         src/game_window_binding.cpp
+        src/import_slot.cpp
         src/mouse_input_transform.cpp)
     target_compile_features(game_window_binding_test PRIVATE cxx_std_17)
     target_compile_definitions(game_window_binding_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -245,6 +247,13 @@ if(BUILD_TESTING)
     target_include_directories(game_window_binding_test PRIVATE src)
     target_link_libraries(game_window_binding_test PRIVATE user32)
     add_test(NAME game_window_binding COMMAND game_window_binding_test)
+    add_executable(video_launch_test tests/video_launch_test.cpp src/video_launch.cpp src/import_slot.cpp)
+    target_compile_features(video_launch_test PRIVATE cxx_std_17)
+    target_compile_definitions(video_launch_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(video_launch_test PRIVATE /W4 /WX /permissive-)
+    target_include_directories(video_launch_test PRIVATE src)
+    target_link_libraries(video_launch_test PRIVATE user32 gdi32 sgl_diagnostics)
+    add_test(NAME video_launch COMMAND video_launch_test)
     add_executable(frame_pacer_test tests/frame_pacer_test.cpp src/frame_pacer.cpp)
     target_compile_features(frame_pacer_test PRIVATE cxx_std_17)
     target_compile_definitions(frame_pacer_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

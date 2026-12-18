@@ -1,10 +1,9 @@
 #include "game_window_binding.hpp"
 
+#include "import_slot.hpp"
 #include "mouse_input_transform.hpp"
 
 #include <array>
-#include <cstdint>
-#include <cstring>
 
 namespace {
 
@@ -63,39 +62,6 @@ std::array<ImportSlot, 4> slots{{
     {"SetCursorPos", reinterpret_cast<void*>(&game_set_cursor_pos), reinterpret_cast<void**>(&original_set_cursor_pos), nullptr},
 }};
 
-void** find_user32_import(HMODULE module, const char* name) noexcept {
-    auto* base = reinterpret_cast<std::uint8_t*>(module);
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
-    const auto& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!directory.VirtualAddress) return nullptr;
-    for (auto* descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(base + directory.VirtualAddress);
-        descriptor->Name; ++descriptor) {
-        if (_stricmp(reinterpret_cast<const char*>(base + descriptor->Name), "USER32.dll") != 0) continue;
-        if (!descriptor->OriginalFirstThunk || !descriptor->FirstThunk) continue;
-        const auto* names = reinterpret_cast<const IMAGE_THUNK_DATA*>(base + descriptor->OriginalFirstThunk);
-        auto* addresses = reinterpret_cast<IMAGE_THUNK_DATA*>(base + descriptor->FirstThunk);
-        for (; names->u1.AddressOfData; ++names, ++addresses) {
-            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-            const auto* by_name = reinterpret_cast<const IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
-            if (std::strcmp(reinterpret_cast<const char*>(by_name->Name), name) == 0)
-                return reinterpret_cast<void**>(&addresses->u1.Function);
-        }
-    }
-    return nullptr;
-}
-
-bool write_slot(void** address, void* value) noexcept {
-    DWORD protection = 0;
-    if (!VirtualProtect(address, sizeof(void*), PAGE_READWRITE, &protection)) return false;
-    *address = value;
-    DWORD discarded = 0;
-    VirtualProtect(address, sizeof(void*), protection, &discarded);
-    return true;
-}
-
 }
 
 namespace sgl {
@@ -106,7 +72,7 @@ bool install_game_window_binding(HWND window) noexcept {
     const HMODULE game = GetModuleHandleW(nullptr);
     if (!game) return false;
     for (auto& slot : slots) {
-        slot.address = find_user32_import(game, slot.name);
+        slot.address = find_import_slot(game, "USER32.dll", slot.name);
         if (!slot.address || !*slot.address) {
             for (auto& reset : slots) reset.address = nullptr;
             return false;
@@ -115,7 +81,7 @@ bool install_game_window_binding(HWND window) noexcept {
     bound_window = window;
     for (auto& slot : slots) {
         *slot.original = *slot.address;
-        if (!write_slot(slot.address, slot.replacement)) {
+        if (!write_import_slot(slot.address, slot.replacement)) {
             remove_game_window_binding();
             return false;
         }
@@ -125,7 +91,8 @@ bool install_game_window_binding(HWND window) noexcept {
 
 void remove_game_window_binding() noexcept {
     for (auto& slot : slots) {
-        if (slot.address && *slot.original && *slot.address == slot.replacement) write_slot(slot.address, *slot.original);
+        if (slot.address && *slot.original && *slot.address == slot.replacement)
+            write_import_slot(slot.address, *slot.original);
         slot.address = nullptr;
     }
     bound_window = nullptr;

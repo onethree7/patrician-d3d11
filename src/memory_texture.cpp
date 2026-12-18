@@ -7,6 +7,7 @@
 #include "game_window_binding.hpp"
 #include <intrin.h>
 #include "unimplemented.hpp"
+#include "video_launch.hpp"
 #include "mouse_input_transform.hpp"
 #include "screen_transform.hpp"
 #include "surface_renderer.hpp"
@@ -1161,6 +1162,10 @@ static int init_hardware() {
         aim_library = aim;
         archive_library = archive;
         sgl::initialize_color_key();
+        // Not fatal: without it the videos keep binkplay's own display mode switch.
+        if (!sgl::install_video_launch_binding())
+            // DIAG(fallback)
+            sgl::log_line("cannot bind the game's video launch; videos keep binkplay's display mode switch");
         hardware_initialized = true;
         return 1;
     } catch (const std::bad_alloc&) {
@@ -1392,6 +1397,7 @@ extern "C" void __cdecl sgl_ShotDown() {
     std::lock_guard<TexturesMutex> lock(textures_mutex);
     destroy_screen();
     water_effect::remove();
+    sgl::remove_video_launch_binding();
     sgl::remove_game_resolution();
     surface_renderer.shutdown();
     if (archive_library) FreeLibrary(archive_library);
