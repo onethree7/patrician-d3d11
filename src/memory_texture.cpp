@@ -3207,9 +3207,11 @@ static void blit_bitmap(int sx, int sy, int dx, int dy, int width, int height, s
     }
 }
 
-extern "C" void __cdecl sgl_Blt(int sx, int sy, int dx, int dy, int width, int height, std::uint32_t flags) {
+// Returns 0 (no error): the game tests it when the city and sea maps scroll and redraws the whole view otherwise.
+extern "C" std::uint32_t __cdecl sgl_Blt(int sx, int sy, int dx, int dy, int width, int height, std::uint32_t flags) {
     std::lock_guard<TexturesMutex> lock(textures_mutex);
     blit_bitmap(sx, sy, dx, dy, width, height, flags);
+    return 0;
 }
 
 extern "C" void __cdecl sgl_Blt_RC(std::uint32_t flags) {

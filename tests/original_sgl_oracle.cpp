@@ -1806,8 +1806,8 @@ int wmain(int argc, wchar_t** argv) {
     clip_mode(0);
     replacement_clip_mode(0);
     std::puts("Indexed alpha-mask drawing: original and D3D11 replacement match for 3 modulation colors, full-frame and clipped cases.");
-    const auto old_blt = resolve<void (__cdecl*)(int, int, int, int, int, int, std::uint32_t)>(library, "sgl_Blt");
-    const auto new_blt = resolve<void (__cdecl*)(int, int, int, int, int, int, std::uint32_t)>(replacement, "sgl_Blt");
+    const auto old_blt = resolve<std::uint32_t (__cdecl*)(int, int, int, int, int, int, std::uint32_t)>(library, "sgl_Blt");
+    const auto new_blt = resolve<std::uint32_t (__cdecl*)(int, int, int, int, int, int, std::uint32_t)>(replacement, "sgl_Blt");
     if (!old_blt || !new_blt) return 107;
     void* old_blt_source = create_memory(8, 8, 0);
     void* new_blt_source = replacement_create_memory(8, 8, 0);
@@ -1839,8 +1839,13 @@ int wmain(int argc, wchar_t** argv) {
         }
         unlock(old_blt_target);
         replacement_unlock(new_blt_target);
-        old_blt(item.sx, item.sy, item.dx, item.dy, item.width, item.height, item.flags);
-        new_blt(item.sx, item.sy, item.dx, item.dy, item.width, item.height, item.flags);
+        const std::uint32_t old_result = old_blt(item.sx, item.sy, item.dx, item.dy, item.width, item.height, item.flags);
+        const std::uint32_t new_result = new_blt(item.sx, item.sy, item.dx, item.dy, item.width, item.height, item.flags);
+        // The game only tests the result for zero (copied).
+        if ((old_result == 0) != (new_result == 0)) {
+            std::fprintf(stderr, "Blit result differs: original=%08x replacement=%08x.\n", old_result, new_result);
+            return 200;
+        }
         if (!lock(old_blt_target, &old_blt_pixels, 1) || !replacement_lock(new_blt_target, &new_blt_pixels, 1)) return 111;
         for (std::uint32_t y = 0; y < 12; ++y) {
             if (std::memcmp(old_blt_pixels.pixels + y * old_blt_pixels.pitch, new_blt_pixels.pixels + y * new_blt_pixels.pitch, 48)) {
@@ -1877,7 +1882,7 @@ int wmain(int argc, wchar_t** argv) {
                     snapshot[static_cast<std::size_t>(y) * 8 + x];
             }
         }
-        new_blt(0, 0, probe.dx, probe.dy, 8 - probe.dx, 8 - probe.dy, probe.flags);
+        if (new_blt(0, 0, probe.dx, probe.dy, 8 - probe.dx, 8 - probe.dy, probe.flags) != 0) return 201;
         if (!replacement_lock(new_blt_source, &new_blt_pixels, 1)) return 165;
         for (std::uint32_t y = 0; y < 8; ++y) {
             for (std::uint32_t x = 0; x < 8; ++x) {
