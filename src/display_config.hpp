@@ -32,6 +32,9 @@ struct DisplayConfig {
     unsigned show_fps = 0;
     Upscaler upscaler = Upscaler::Nis;
     unsigned nis_sharpness = 1;
+    // [display] smooth_ships: 1 draws the sea map's ships between game ticks and pixels (ship_glide.hpp); 0 (default)
+    // keeps the game's own steps.
+    bool smooth_ships = false;
     // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
     unsigned ui_scale = ui_scale_unit;
 };

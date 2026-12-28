@@ -10,6 +10,7 @@
 #include "video_launch.hpp"
 #include "mouse_input_transform.hpp"
 #include "screen_transform.hpp"
+#include "ship_glide.hpp"
 #include "surface_renderer.hpp"
 
 #include <array>
@@ -1224,6 +1225,7 @@ static void* init_screen(HWND window, int fullscreen, const std::uint32_t* setti
             return nullptr;
         }
         display_config_path = config_path;
+        if (surface_renderer.smooth_ships()) sgl::install_smooth_ships();
         const auto size = surface_renderer.screen_size();
         auto offscreen = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
         auto display = make_memory_texture(static_cast<std::uint16_t>(size.width), static_cast<std::uint16_t>(size.height), 0);
@@ -2483,6 +2485,15 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
     sgl::ScreenTransform transform;
     const bool destination_is_screen = make_screen_transform(render_destination, image, transform);
     if (destination_is_screen) rectangle = transform.map(rectangle);
+    // The route bar on a sea map ship's flag moves with the ship; between pixels only on the GPU path below.
+    const bool moved = sgl::ship_draw_offset.active && destination_is_screen;
+    const bool subpixel = moved && !line && active_blend_mode != 2 && active_blend_mode != 3 &&
+        (constant_color >> 24) == 0xff && surface_renderer.gpu_holds_newer_pixels(render_destination);
+    if (moved) {
+        const float move_x = subpixel ? sgl::ship_draw_offset.x : std::round(sgl::ship_draw_offset.x);
+        const float move_y = subpixel ? sgl::ship_draw_offset.y : std::round(sgl::ship_draw_offset.y);
+        rectangle = {rectangle.left + move_x, rectangle.top + move_y, rectangle.right + move_x, rectangle.bottom + move_y};
+    }
 
     // Pixels whose centers lie inside the mapped rectangle, as the GPU path rasterizes it and as clips are mapped.
     const auto pixel_bound = [](double value, std::uint32_t extent) {
@@ -2490,6 +2501,8 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
     };
     RECT fill{pixel_bound(rectangle.left, image.width), pixel_bound(rectangle.top, image.height),
         pixel_bound(rectangle.right, image.width), pixel_bound(rectangle.bottom, image.height)};
+    if (subpixel) fill = {pixel_bound(std::floor(rectangle.left), image.width), pixel_bound(std::floor(rectangle.top), image.height),
+        pixel_bound(std::ceil(rectangle.right), image.width), pixel_bound(std::ceil(rectangle.bottom), image.height)};
     if (!nonempty(fill)) return;
 
     const auto alpha = static_cast<std::uint8_t>(constant_color >> 24);
@@ -2528,13 +2541,14 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
             last_fill_source = found_source->second.get();
         }
         sgl::DecodedImage* const fill_source = last_fill_source;
-        const auto blend = active_blend_mode == 2 ? sgl::BlendMode::Multiply :
+        const auto blend = subpixel ? sgl::BlendMode::Alpha : active_blend_mode == 2 ? sgl::BlendMode::Multiply :
             active_blend_mode == 3 ? sgl::BlendMode::Additive :
             alpha == 0xff ? sgl::BlendMode::Opaque : sgl::BlendMode::FillAlpha;
         const std::uint32_t modulation = blend == sgl::BlendMode::FillAlpha
             ? (static_cast<std::uint32_t>(alpha) << 24) | 0x00ffffffu : 0xffffffffu;
-        const sgl::Rect target_rect{static_cast<float>(fill.left), static_cast<float>(fill.top),
-            static_cast<float>(fill.right), static_cast<float>(fill.bottom)};
+        const auto sampling = subpixel ? sgl::Sampling::Subpixel : sgl::Sampling::SglFixedPoint;
+        const sgl::Rect target_rect = subpixel ? rectangle : sgl::Rect{static_cast<float>(fill.left),
+            static_cast<float>(fill.top), static_cast<float>(fill.right), static_cast<float>(fill.bottom)};
         sgl::ScreenTransform clip_transform;
         const bool clip_mapped = make_screen_transform(render_destination, image, clip_transform);
         Texture* const coverage = coverage_for_screen_draw(clip_mapped ? clip_transform.map(target_rect) : target_rect);
@@ -2545,11 +2559,11 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
             const char* failure_stage = nullptr;
             if (FAILED(surface_renderer.draw(fill_source, *fill_source, render_destination, image, {0, 0, 1, 1},
                 target_rect, region, std::nullopt, blend, &failure_stage, modulation,
-                sgl::Sampling::SglFixedPoint, line)))
+                sampling, line)))
                 sgl::unimplemented(failure_stage ? failure_stage : "sgl_FillSolidRect D3D11 fill");
             if (coverage) cover_windows(region, [&](const RECT& part) {
                 surface_renderer.draw(fill_source, *fill_source, window_coverage, coverage->image, {0, 0, 1, 1},
-                    target_rect, part, std::nullopt, blend, nullptr, modulation, sgl::Sampling::SglFixedPoint, line);
+                    target_rect, part, std::nullopt, blend, nullptr, modulation, sampling, line);
             });
         };
         if (only_clip) {
@@ -2780,6 +2794,16 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
         sy = 0;
     }
     if (dw <= 0 || dh <= 0) return;
+    // A sea map ship moves by whole pixels here and by the remaining fraction where the draw can be placed between them.
+    float fraction_x = 0, fraction_y = 0;
+    const bool moved = sgl::ship_draw_offset.active && is_screen_texture(render_destination);
+    if (moved) {
+        const float whole_x = std::floor(sgl::ship_draw_offset.x), whole_y = std::floor(sgl::ship_draw_offset.y);
+        dx += static_cast<int>(whole_x);
+        dy += static_cast<int>(whole_y);
+        fraction_x = sgl::ship_draw_offset.x - whole_x;
+        fraction_y = sgl::ship_draw_offset.y - whole_y;
+    }
     // Full-surface copies (the fast-forward map and full-screen backgrounds) ignore the clip region, and the
     // fast-forward overlay maps destinations differently; every other draw outside the clips draws nothing.
     if (!fast_forward_overlay && !(sx == 0 && sy == 0 && width == dw && height == dh && width >= 800) &&
@@ -2895,6 +2919,20 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
         const float x = (static_cast<float>(dx) + dw * 0.5f) * dst.image.width / 1280.0f - dw * 0.5f;
         const float y = (static_cast<float>(dy) + dh * 0.5f) * dst.image.height / 1024.0f - dh * 0.5f;
         mapped_destination = {x, y, x + dw, y + dh};
+    }
+    if (moved) {
+        const auto same = [](float left, float right) { return std::abs(left - right) < 0.01f; };
+        const bool unscaled = !stretched && !indexed && blend_mode == sgl::BlendMode::Alpha &&
+            same(mapped_destination.right - mapped_destination.left, static_cast<float>(width)) &&
+            same(mapped_destination.bottom - mapped_destination.top, static_cast<float>(height));
+        // Other draws go to the nearest pixel.
+        if (unscaled) sampling = sgl::Sampling::Subpixel;
+        else {
+            fraction_x = std::round(fraction_x);
+            fraction_y = std::round(fraction_y);
+        }
+        mapped_destination = {mapped_destination.left + fraction_x, mapped_destination.top + fraction_y,
+            mapped_destination.right + fraction_x, mapped_destination.bottom + fraction_y};
     }
     if (!lock_texture(src, nullptr, 1, false, LockIntent::GpuResource))
         sgl::unimplemented("sgl_DrawBitmapRect source lock");
@@ -3072,6 +3110,13 @@ extern "C" void __cdecl sgl_DrawText(int x, int y, const unsigned char* text) {
     if (mode == 2) x -= length;
     else if (mode == 3) x -= length / 2;
     std::array<std::int32_t, 4> bounds{x, y, x + length, y + glyph_height};
+    if (sgl::ship_draw_offset.active) {
+        // The glyphs move with their ship (draw_bitmap); the text's own clip follows them.
+        bounds[0] += static_cast<std::int32_t>(std::floor(sgl::ship_draw_offset.x));
+        bounds[1] += static_cast<std::int32_t>(std::floor(sgl::ship_draw_offset.y));
+        bounds[2] += static_cast<std::int32_t>(std::ceil(sgl::ship_draw_offset.x));
+        bounds[3] += static_cast<std::int32_t>(std::ceil(sgl::ship_draw_offset.y));
+    }
     if (old_clipping == 1 || old_clipping == 3) {
         bounds[0] = std::max(bounds[0], old_clip[0]); bounds[1] = std::max(bounds[1], old_clip[1]);
         bounds[2] = std::min(bounds[2], old_clip[2]); bounds[3] = std::min(bounds[3], old_clip[3]);

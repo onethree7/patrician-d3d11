@@ -421,6 +421,41 @@ int main(int argc, char** argv) {
             present_pixels[6], present_pixels[7]);
         return 70;
     }
+    // Subpixel: at a whole place an opaque image keeps its pixels up to a slight softening; half a
+    // pixel further its edges are half covered and its inner pixels blend, equally and sharpened. A 1x1 source fills the rectangle.
+    const auto read_subpixel = [&](ID3D11ShaderResourceView* image, sgl::Rect source_rect, sgl::Rect destination) -> HRESULT {
+        context->ClearRenderTargetView(target.Get(), clear);
+        HRESULT hr = compositor.copy(context.Get(), target.Get(), image, 8, 8, source_rect, destination, {0, 0, 8, 8},
+            sgl::Sampling::Subpixel, std::nullopt, background.Get(), nullptr, 0xffffffff, sgl::BlendMode::Alpha);
+        if (FAILED(hr)) return hr;
+        context->CopyResource(staging.Get(), output.Get());
+        hr = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(hr)) return hr;
+        for (UINT y = 0; y < 8; ++y)
+            std::memcpy(&present_pixels[y * 8], static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch, 32);
+        context->Unmap(staging.Get(), 0);
+        return S_OK;
+    };
+    const auto channel = [&](UINT x, UINT y, UINT index) { return static_cast<int>((present_pixels[y * 8 + x] >> (index * 8)) & 0xff); };
+    const auto close_to = [](int value, int expected) { return value >= expected - 34 && value <= expected + 18; };
+    if (FAILED(read_subpixel(source.Get(), full_source, {2, 2, 4, 4}))) return 71;
+    for (UINT y = 0; y < 8; ++y)
+        for (UINT x = 0; x < 8; ++x)
+            for (UINT index = 0; index < 3; ++index) {
+                const bool inside = x >= 2 && x < 4 && y >= 2 && y < 4;
+                const int expected = inside ? static_cast<int>((pixels[(y - 2) * 2 + x - 2] >> (index * 8)) & 0xff) : 0;
+                if (inside ? !close_to(channel(x, y, index), expected) : channel(x, y, index) != 0) return 72;
+            }
+    if (FAILED(read_subpixel(source.Get(), full_source, {2.5f, 2, 4.5f, 4}))) return 73;
+    if (!close_to(channel(2, 2, 0), 127) || channel(2, 2, 1) > 8 || channel(3, 2, 0) < 110 || channel(3, 2, 0) > 175 ||
+        channel(3, 2, 1) != channel(3, 2, 0) || !close_to(channel(4, 2, 1), 127) || channel(5, 2, 1) != 0 || channel(1, 2, 0) != 0) {
+        std::fprintf(stderr, "Subpixel row: %08x %08x %08x %08x\n", present_pixels[18], present_pixels[19], present_pixels[20],
+            present_pixels[21]);
+        return 74;
+    }
+    if (FAILED(read_subpixel(source.Get(), {0, 0, 1, 1}, {1.25f, 1, 6.25f, 3}))) return 75;
+    if (!close_to(channel(1, 1, 0), 191) || !close_to(channel(3, 2, 0), 255) || !close_to(channel(6, 2, 0), 64) ||
+        channel(7, 2, 0) != 0 || channel(3, 3, 0) != 0) return 76;
     std::puts("RGBA, BGRA and indexed textures, color modulation, keying, alpha and tinted additive blending, fractional and present scaling, clipping and invalid input verified on D3D11.");
     return 0;
 }

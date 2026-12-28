@@ -56,6 +56,7 @@ public:
     DisplaySize screen_size() const noexcept;
     DisplaySize output_size() const noexcept;
     DisplayMode display_mode() const noexcept;
+    bool smooth_ships() const noexcept { return presentation_.smooth_ships(); }
     std::optional<unsigned> max_fps() const noexcept;
     HRESULT present(void* id, const DecodedImage& image, const PresentFrame& frame = {},
         const CoverageSource* coverage = nullptr) noexcept;

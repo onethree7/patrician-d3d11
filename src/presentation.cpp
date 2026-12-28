@@ -202,13 +202,14 @@ HRESULT Presentation::initialize_configured(ID3D11Device* device, HWND window, c
     if (SUCCEEDED(hr)) {
         max_fps_ = config.max_fps;
         vsync_ = config.vsync;
+        smooth_ships_ = config.smooth_ships;
         set_show_fps(config.show_fps);
         // DIAG(info)
-        log_line("display settings: %ux%u %s, ui_scale %u/%u, upscaler %s, vsync %d, max_fps %s, show_fps %u",
+        log_line("display settings: %ux%u %s, ui_scale %u/%u, upscaler %s, vsync %d, max_fps %s, show_fps %u, smooth_ships %d",
             config.size.width, config.size.height, config.mode == DisplayMode::Windowed ? "windowed" : "borderless",
             config.ui_scale, ui_scale_unit, upscaler_ == Upscaler::Nis ? "nis" : "present_sharp",
             config.vsync ? 1 : 0, config.max_fps ? std::to_string(*config.max_fps).c_str() : "default",
-            config.show_fps);
+            config.show_fps, config.smooth_ships ? 1 : 0);
     }
     if (FAILED(hr)) {
         error = hr == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) ?
@@ -348,6 +349,7 @@ void Presentation::close() noexcept {
     window_change_in_progress_ = false;
     max_fps_.reset();
     vsync_ = true;
+    smooth_ships_ = false;
     allow_tearing_ = false;
     upscaler_ = Upscaler::PresentSharp;
     show_fps_ = 0;

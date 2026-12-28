@@ -47,7 +47,10 @@ int main() {
         "[display]\nwidth=1920\nheight=1080\nvsync=0\nvsync=0\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 3;
     }
-    if (config.max_fps || config.show_fps || !config.vsync) return 22;
+    if (config.max_fps || config.show_fps || !config.vsync || config.smooth_ships) return 22;
+    if (!write("[display]\nwidth=1920\nheight=1080\nsmooth_ships=1\n") ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.smooth_ships) return 23;
+    config = {};
     // The messages are shown to the player when the game cannot start, so they are pinned word for word.
     const std::pair<const char*, const char*> messages[] = {
         {"[display]\nwidth=1920\nWIDTH=1920\nheight=1080\n", "high_res.ini line 3: duplicate setting WIDTH"},
@@ -66,6 +69,8 @@ int main() {
         {"[display]\nshow_fps=3\n", "high_res.ini line 2: show_fps must be 0, 1 or 2"},
         {"[display]\nshow_fps=1\nshow_fps=1\n", "high_res.ini line 3: duplicate setting show_fps"},
         {"[display]\nvsync=2\n", "high_res.ini line 2: vsync must be 0 or 1"},
+        {"[display]\nsmooth_ships=2\n", "high_res.ini line 2: smooth_ships must be 0 or 1"},
+        {"[display]\nsmooth_ships=1\nsmooth_ships=1\n", "high_res.ini line 3: duplicate setting smooth_ships"},
         {"[display]\nVSYNC=0\nvsync=0\n", "high_res.ini line 3: duplicate setting vsync"},
         {"[display]\nmax_fps=5\n", "high_res.ini line 2: max_fps must be 0 or 10 to 1000"},
         {"[display]\nmax_fps=60\nmax_fps=60\n", "high_res.ini line 3: duplicate setting max_fps"},

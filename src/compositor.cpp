@@ -441,6 +441,27 @@ HRESULT Compositor::prepare(ID3D11DeviceContext* context, ID3D11RenderTargetView
     if (sampling == Sampling::PresentSharp || sampling == Sampling::Smooth) {
         if (palette || mask) return fail("present sampling requires a BGRA source", E_NOTIMPL);
         fixed_sampling = sampling == Sampling::PresentSharp ? 4 : 6;
+    } else if (sampling == Sampling::Subpixel) {
+        const float extent[2] = {destination_rect.right - destination_rect.left, destination_rect.bottom - destination_rect.top};
+        const float source_extent[2] = {source_rect.right - source_rect.left, source_rect.bottom - source_rect.top};
+        if (palette || mask || blend != BlendMode::Alpha) return fail("subpixel sampling requires an alpha-blended BGRA source", E_NOTIMPL);
+        if (std::floor(source_rect.left) != source_rect.left || std::floor(source_rect.top) != source_rect.top ||
+            std::floor(source_extent[0]) != source_extent[0] || std::floor(source_extent[1]) != source_extent[1] ||
+            (!(source_extent[0] == 1 && source_extent[1] == 1) && (std::abs(extent[0] - source_extent[0]) > 0.01f ||
+                std::abs(extent[1] - source_extent[1]) > 0.01f)))
+            return fail("subpixel sampling requires an unscaled whole source rectangle", E_INVALIDARG);
+        fixed_sampling = 7;
+        // The quad covers every pixel the moved image touches; the shader works relative to the image's own corner.
+        const Rect covered{std::floor(destination_rect.left), std::floor(destination_rect.top),
+            std::ceil(destination_rect.right), std::ceil(destination_rect.bottom)};
+        sample_origin[0] = covered.left - destination_rect.left;
+        sample_origin[1] = covered.top - destination_rect.top;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            fixed_origin[axis] = static_cast<UINT>(axis ? source_rect.top : source_rect.left);
+            fixed_step[axis] = static_cast<UINT>(source_extent[axis]);
+            fractional_step[axis] = std::round(extent[axis]);
+        }
+        destination_rect = covered;
     } else if (sampling == Sampling::SglFixedPoint || sampling == Sampling::SglBilinear) {
         const float source_values[] = {source_rect.left, source_rect.top, source_rect.right, source_rect.bottom};
         for (float value : source_values) {

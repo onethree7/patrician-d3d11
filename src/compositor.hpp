@@ -18,7 +18,9 @@ struct Rect {
 // straddles a texel edge, so non-integer scale factors keep even pixel widths without blurring.
 // Smooth: bilinear, never reaching outside the source rectangle; finishes the last small step of an enlargement that
 // NVIDIA Image Scaling (at most 2x) did the most of.
-enum class Sampling { Center, SglFixedPoint, SglBilinear, PresentSharp, Smooth };
+// Subpixel: an unscaled alpha-blended draw at a fractional place, cubic in premultiplied color with everything
+// outside the source rectangle transparent. A 1x1 source fills the destination with its color.
+enum class Sampling { Center, SglFixedPoint, SglBilinear, PresentSharp, Smooth, Subpixel };
 
 // One pixel per step along the major axis, for up to 32 steps in an integer destination rectangle.
 // Bit i marks a step that advances the minor coordinate before drawing pixel i. Bit 0 is always clear.

@@ -81,7 +81,7 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
         if (!file) { error = "Cannot read high_res.ini"; return false; }
         bool in_display = false, has_width = false, has_height = false, has_mode = false, has_max_fps = false,
             has_show_fps = false, has_vsync = false, has_upscaler = false, has_nis_sharpness = false,
-            has_ui_scale = false;
+            has_ui_scale = false, has_smooth_ships = false;
         std::string line;
         unsigned line_number = 0;
         // An error on the current line; returns false so a check can end the parse with return fail(...).
@@ -151,6 +151,9 @@ bool sgl::display_config(HWND window, const std::filesystem::path& path, Display
                 continue;
             } else if (equal_ascii(key, "vsync")) {
                 if (!read_flag(value, has_vsync, selected.vsync, "vsync")) return false;
+                continue;
+            } else if (equal_ascii(key, "smooth_ships")) {
+                if (!read_flag(value, has_smooth_ships, selected.smooth_ships, "smooth_ships")) return false;
                 continue;
             } else if (equal_ascii(key, "max_fps")) {
                 if (!first(has_max_fps, key)) return false;

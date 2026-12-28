@@ -28,6 +28,7 @@ DirectDraw wrappers sit under the original renderer and scale its finished 1280�
 - **Sharp fast-forward map at every size**, made from your game's own 2400×1800 sea map with its frame kept in proportion
 - **Interface scaling**: sidebar, top bar and game windows up to 2× while the world stays at native resolution
 - **Uncapped frame rate**: any limit from 10 to 1000 FPS, or none, with optional VSync and tearing support
+- **Smooth ships on the sea map**: they glide instead of stepping once per game tick (`smooth_ships=1`)
 - **Borderless or resizable window**, switched with Alt+Enter while the game runs
 - **NVIDIA Image Scaling** when a lower game resolution fills a larger screen
 - **FPS and frame-time overlay**
@@ -47,6 +48,16 @@ A 1440p world with an interface the size of 720p. The views stay sharp, and the 
 Choose the scale in the game options, in the `UI scale` row:
 
 [![The UI scale row in the game options](docs/images/ui-scale/04-options-ui-scale-row-thumb.jpg)](docs/images/ui-scale/04-options-ui-scale-row.jpg)
+
+## Smooth ships
+
+The game moves the ships on the sea map only once per game tick, about three times a second at the slow speed. With `smooth_ships=1` in `high_res.ini` they glide between those steps. This only changes the picture, not the game: ships are shown about three ticks (a few pixels) behind.
+
+![The western Baltic from the same save, before and after](docs/images/smooth-ships-baltic.gif)
+
+Close up:
+
+![The same ships from the same save, before and after](docs/images/smooth-ships.gif)
 
 ## Install
 
@@ -71,6 +82,7 @@ Supported resolutions: 1280×720, 1280×800, 1280×960, 1280×1024, 1366×768, 1
 | `max_fps` | `0` = unlimited · `10`–`1000` | 50 (original) |
 | `vsync` | `1` on · `0` off | `1` |
 | `show_fps` | `0` off · `1` FPS · `2` detailed | `0` |
+| `smooth_ships` | `0` off · `1` on | `0`; the supplied `high_res.ini` has `1` |
 | `ui_scale` | `1` · `1.25` · `1.5` · `1.75` · `2` · `2.25` | `1` |
 | `upscaler` | `nis` · `present_sharp` | `nis` |
 | `nis_sharpness` | `0`–`100` | `1` |
