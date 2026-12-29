@@ -13,6 +13,7 @@
 #include "ship_glide.hpp"
 #include "surface_renderer.hpp"
 #include "window_shape.hpp"
+#include "clip_index.hpp"
 
 #include <array>
 #include <algorithm>
@@ -966,6 +967,7 @@ struct ClipperDrawCache {
     bool screen = false;
     std::vector<RECT> logical;
     std::vector<RECT> mapped;
+    sgl::ClipIndex index;
 };
 static ClipperDrawCache clipper_draw_cache;
 
@@ -1006,6 +1008,7 @@ static const std::vector<RECT>& cached_draw_clips(const sgl::DecodedImage& targe
                 cache.logical.push_back(clip);
                 cache.mapped.push_back(map_draw_clip(clip, map_to_screen, transform, mapped) ? mapped : RECT{});
             }
+            cache.index.build(cache.logical);
             cache.clipper = clipper;
             cache.version = clipper_version;
             cache.destination = render_destination;
@@ -1022,18 +1025,22 @@ static const std::vector<RECT>& cached_draw_clips(const sgl::DecodedImage& targe
                 return clips;
             if (!map_draw_clip(limit, map_to_screen, transform, mapped_limit)) return clips;
         }
-        for (std::size_t index = 0; index < cache.logical.size(); ++index) {
-            const RECT& region = cache.logical[index];
-            if (within && (region.left >= within->right || region.right <= within->left ||
-                region.top >= within->bottom || region.bottom <= within->top)) continue;
+        const auto add = [&](std::size_t index) {
             if (clipping_mode == 2) {
                 if (nonempty(cache.mapped[index])) clips.push_back(cache.mapped[index]);
-                continue;
+                return;
             }
-            RECT clip = region;
-            if (!intersect_with(clip, limit)) continue;
+            RECT clip = cache.logical[index];
+            if (!intersect_with(clip, limit)) return;
             RECT result = cache.mapped[index];
             if (intersect_with(result, mapped_limit)) clips.push_back(result);
+        };
+        if (within) {
+            static std::vector<std::uint32_t> found;
+            cache.index.find(cache.logical, *within, found);
+            for (const std::uint32_t index : found) add(index);
+        } else {
+            for (std::size_t index = 0; index < cache.logical.size(); ++index) add(index);
         }
     } catch (const std::bad_alloc&) {
         sgl::unimplemented("sgl_DrawBitmapRect region allocation");
@@ -2582,7 +2589,15 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
             RECT mapped{};
             if (map_draw_clip(*only_clip, clip_mapped, clip_transform, mapped)) fill_clip(mapped);
         } else {
-            for (const RECT& clip : cached_draw_clips(image, clip_mapped, clip_transform)) fill_clip(clip);
+            // The fill's logical bounds, widened for the rounding of mapped clips and by a moving ship's offset, which
+            // is in output pixels.
+            const double scale = clip_mapped ? clip_transform.scale : 1.0;
+            const LONG margin = draw_clip_margin(image);
+            const LONG margin_x = margin + (moved ? static_cast<LONG>(std::ceil((std::abs(sgl::ship_draw_offset.x) + 1.0) / scale)) : 0);
+            const LONG margin_y = margin + (moved ? static_cast<LONG>(std::ceil((std::abs(sgl::ship_draw_offset.y) + 1.0) / scale)) : 0);
+            const auto edge = [](double value) { return static_cast<LONG>(std::clamp(value, -1.0e9, 1.0e9)); };
+            const RECT within{edge(x) - margin_x, edge(y) - margin_y, edge(right) + margin_x, edge(bottom) + margin_y};
+            for (const RECT& clip : cached_draw_clips(image, clip_mapped, clip_transform, &within)) fill_clip(clip);
         }
         return;
     }
