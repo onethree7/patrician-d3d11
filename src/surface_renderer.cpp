@@ -848,7 +848,7 @@ DisplayMode SurfaceRenderer::display_mode() const noexcept {
     return presentation_.display_mode();
 }
 
-std::optional<unsigned> SurfaceRenderer::max_fps() const noexcept {
+unsigned SurfaceRenderer::max_fps() const noexcept {
     return presentation_.max_fps();
 }
 

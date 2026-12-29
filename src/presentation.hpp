@@ -49,7 +49,7 @@ public:
     unsigned ui_scale() const noexcept { return ui_scale_; }
     DisplayMode display_mode() const noexcept { return mode_; }
     bool smooth_ships() const noexcept { return smooth_ships_; }
-    std::optional<unsigned> max_fps() const noexcept { return max_fps_; }
+    unsigned max_fps() const noexcept { return max_fps_; }
     void set_show_fps(unsigned show) noexcept { show_fps_ = show; fps_overlay_.reset(); }
     const FpsOverlay& fps_overlay() const noexcept { return fps_overlay_; }
 
@@ -110,9 +110,9 @@ private:
     bool original_window_state_saved_ = false;
     bool window_change_in_progress_ = false;
     int revealed_cursor_count_ = 0;
-    std::optional<unsigned> max_fps_;
-    bool smooth_ships_ = false;
-    bool vsync_ = true;
+    unsigned max_fps_ = DisplayConfig{}.max_fps;
+    bool smooth_ships_ = DisplayConfig{}.smooth_ships;
+    bool vsync_ = DisplayConfig{}.vsync;
     bool allow_tearing_ = false;
     unsigned show_fps_ = 0;
     unsigned ui_scale_ = ui_scale_unit;

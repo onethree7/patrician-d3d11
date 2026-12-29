@@ -19,23 +19,25 @@ enum class Upscaler { PresentSharp, Nis };
 constexpr unsigned ui_scale_unit = 4;
 constexpr unsigned ui_scale_max = 9;
 
+// The values here are the defaults: a setting missing from high_res.ini has the value of the supplied high_res.ini
+// (display_config_test compares the two).
 struct DisplayConfig {
     DisplaySize size{};
     DisplayMode mode = DisplayMode::Borderless;
-    // [display] max_fps: absent keeps the game's own 50 fps limiter; 0 removes it (presentation still waits for
-    // vertical blank unless vsync=0); 10..1000 holds that frame rate (sgl::pace_frame).
-    std::optional<unsigned> max_fps;
-    // [display] vsync: 1 (default) waits for vertical blank; 0 presents without waiting and permits tearing
-    // when supported by the system.
-    bool vsync = true;
+    // [display] max_fps: 0 removes the game's own 50 fps limiter (presentation still waits for vertical blank with
+    // vsync=1); 10..1000 holds that frame rate (sgl::pace_frame).
+    unsigned max_fps = 0;
+    // [display] vsync: 1 waits for vertical blank; 0 presents without waiting and permits tearing when supported by
+    // the system.
+    bool vsync = false;
     // [display] show_fps: 0 off, 1 frame rate, 2 detailed frame statistics.
     unsigned show_fps = 0;
     Upscaler upscaler = Upscaler::Nis;
     unsigned nis_sharpness = 1;
-    // [display] smooth_ships: 1 draws the sea map's ships between game ticks and pixels (ship_glide.hpp); 0 (default)
-    // keeps the game's own steps.
-    bool smooth_ships = false;
-    // [display] ui_scale: 1 (default), 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
+    // [display] smooth_ships: 1 draws the sea map's ships between game ticks and pixels (ship_glide.hpp); 0 keeps
+    // the game's own steps.
+    bool smooth_ships = true;
+    // [display] ui_scale: 1, 1.25, 1.5, 1.75, 2 or 2.25, in quarters; see effective_ui_scale.
     unsigned ui_scale = ui_scale_unit;
 };
 

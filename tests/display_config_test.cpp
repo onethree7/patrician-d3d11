@@ -47,9 +47,31 @@ int main() {
         "[display]\nwidth=1920\nheight=1080\nvsync=0\nvsync=0\n"}) {
         if (!write(invalid) || sgl::display_config(GetDesktopWindow(), path, config, error) || error.empty()) return 3;
     }
-    if (config.max_fps || config.show_fps || !config.vsync || config.smooth_ships) return 22;
-    if (!write("[display]\nwidth=1920\nheight=1080\nsmooth_ships=1\n") ||
-        !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.smooth_ships) return 23;
+    // A missing setting has the value of the supplied high_res.ini, which gives every setting.
+    {
+        std::ifstream input(P3_SUPPLIED_CONFIG, std::ios::binary);
+        const std::string supplied((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+        for (const char* key : {"width", "height", "mode", "max_fps", "show_fps", "vsync", "upscaler", "nis_sharpness",
+            "ui_scale", "smooth_ships"})
+            if (supplied.find("\n" + std::string(key) + "=") == std::string::npos) {
+                std::fprintf(stderr, "the supplied high_res.ini does not give %s\n", key);
+                return 22;
+            }
+        sgl::DisplayConfig given{}, missing{};
+        if (!sgl::display_config(GetDesktopWindow(), P3_SUPPLIED_CONFIG, given, error) ||
+            !write("[display]\nwidth=1920\nheight=1080\n") ||
+            !sgl::display_config(GetDesktopWindow(), path, missing, error)) return 22;
+        if (given.mode != missing.mode || given.max_fps != missing.max_fps || given.show_fps != missing.show_fps ||
+            given.vsync != missing.vsync || given.upscaler != missing.upscaler ||
+            given.nis_sharpness != missing.nis_sharpness || given.ui_scale != missing.ui_scale ||
+            given.smooth_ships != missing.smooth_ships) {
+            std::fputs("a default differs from the supplied high_res.ini\n", stderr);
+            return 22;
+        }
+        if (missing.max_fps != 0 || missing.vsync || !missing.smooth_ships) return 22;
+    }
+    if (!write("[display]\nwidth=1920\nheight=1080\nsmooth_ships=0\n") ||
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.smooth_ships) return 23;
     config = {};
     // The messages are shown to the player when the game cannot start, so they are pinned word for word.
     const std::pair<const char*, const char*> messages[] = {
@@ -92,9 +114,9 @@ int main() {
         if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) || config.vsync != expected)
             return 27;
     }
-    if (!write("[display]\nwidth=1920\nheight=1080\nvsync=0\n") ||
+    if (!write("[display]\nwidth=1920\nheight=1080\nvsync=1\n") ||
         !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) ||
-        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.vsync) return 28;
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.vsync) return 28;
     if (!write("[display]\nwidth=1920\nheight=1080\nupscaler=nis\n") ||
         !sgl::display_config(GetDesktopWindow(), path, config, error) || config.upscaler != sgl::Upscaler::Nis ||
         !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, sgl::ui_scale_unit, error) ||
@@ -213,11 +235,11 @@ int main() {
         {"[display]\nwidth=1920\nheight=1080\nmax_fps=144\n", 144u},
         {"[display]\nwidth=1920\nheight=1080\nmax_fps=1000\n", 1000u}}}) {
         if (!write(text) || !sgl::display_config(GetDesktopWindow(), path, config, error) ||
-            !config.max_fps || *config.max_fps != expected) return 23;
+            config.max_fps != expected) return 23;
     }
     if (!write("[display]\nwidth=1920\nheight=1080\nmax_fps=144\n") ||
         !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Windowed, sgl::ui_scale_unit, error) ||
-        !sgl::display_config(GetDesktopWindow(), path, config, error) || !config.max_fps || *config.max_fps != 144)
+        !sgl::display_config(GetDesktopWindow(), path, config, error) || config.max_fps != 144)
         return 24;
     if (!write("; keep this comment\n[other]\nvalue=preserved\n[display]\nwidth=1920\nheight=1080\nmode=windowed\n[tail]\nvalue=also preserved\n") ||
         !sgl::save_display_config(path, {2560, 1440}, sgl::DisplayMode::Borderless, sgl::ui_scale_unit, error)) return 13;

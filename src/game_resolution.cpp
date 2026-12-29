@@ -1078,12 +1078,11 @@ bool write_frame_limiter(std::uint8_t* base, const FrameLimiterCode& replacement
 
 bool sgl::game_binding_active() noexcept { return game != nullptr; }
 
-bool sgl::set_game_frame_limit(std::optional<unsigned> max_fps) noexcept {
+bool sgl::set_game_frame_limit(unsigned max_fps) noexcept {
     if (!game) return true;
-    if (!max_fps) return write_frame_limiter(game, frame_limiter_original);
-    if (*max_fps == 0) return write_frame_limiter(game, frame_limiter_removed);
-    if (*max_fps < 10 || *max_fps > 1000) return false;
-    set_frame_pace(*max_fps);
+    if (max_fps == 0) return write_frame_limiter(game, frame_limiter_removed);
+    if (max_fps < 10 || max_fps > 1000) return false;
+    set_frame_pace(max_fps);
     return write_frame_limiter(game, paced_frame_limiter(game + frame_limiter_rva));
 }
 
