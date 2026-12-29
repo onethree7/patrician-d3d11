@@ -12,6 +12,7 @@
 #include "screen_transform.hpp"
 #include "ship_glide.hpp"
 #include "surface_renderer.hpp"
+#include "window_shape.hpp"
 
 #include <array>
 #include <algorithm>
@@ -1418,7 +1419,9 @@ extern "C" void __cdecl sgl_ShotDown() {
 // it drew in the frame it was found in; one found without drawing was drawn before and is enlarged whole.
 // Windows also draw soft shadows over the view and soft text over themselves. The window's shape (window_shape, opaque
 // where it is window) is therefore what is not reached from the rectangle's edge through pixels the window drew less
-// than opaquely; it is worked out on the CPU when a window has drawn, and again after draws near its edge.
+// than opaquely; it is worked out on the CPU when a window has drawn, and again after draws near its edge. Once it is
+// known (WindowShape), only draws that touch a pixel outside it are repeated: the others cannot change it, and every
+// repeated draw switches the render target, which ends the batch of queued draws.
 // Every frame the game redraws the view (its handle -4) and then restores the windows over it in 32-pixel tiles from a
 // screen-sized copy of the screen, which holds the view as it was under the window's transparent parts. Neither is the
 // window drawing itself, so neither is repeated on the coverage: the view's clipper reaches into window rectangles, and
@@ -1431,11 +1434,12 @@ static void* window_shape = nullptr;
 static std::array<RECT, sgl::max_present_windows> coverage_windows{};
 static std::array<Coverage, sgl::max_present_windows> coverage_states{};
 static std::array<bool, sgl::max_present_windows> coverage_shape_stale{};
+// The shape worked out last, or null when it is not known or the coverage was cleared since.
+static std::array<std::shared_ptr<const sgl::WindowShape>, sgl::max_present_windows> coverage_shapes{};
 static bool view_destination = false;
 // The clipper of this frame's draw over the whole view area (the sea map), or null.
 static const Clipper* view_redraw_clipper = nullptr;
 constexpr LONG shape_edge_band = 24;
-constexpr std::uint8_t opaque_alpha = 230;
 static std::size_t coverage_window_count = 0;
 static bool coverage_windows_current = false;
 
@@ -1483,35 +1487,20 @@ static void update_window_shape(std::size_t index) {
     const auto alpha = [&](std::size_t x, std::size_t y) {
         return coverage->image.pixels[(area.top + y) * coverage->image.pitch + (area.left + x) * 4 + 3];
     };
-    static std::vector<std::uint8_t> outside;
-    static std::vector<std::uint32_t> queue;
+    std::shared_ptr<const sgl::WindowShape> known;
     try {
-        outside.assign(width * height, 0);
-        queue.clear();
-        const auto seed = [&](std::size_t x, std::size_t y) {
-            const std::size_t at = y * width + x;
-            if (outside[at] || alpha(x, y) >= opaque_alpha) return;
-            outside[at] = 1;
-            queue.push_back(static_cast<std::uint32_t>(at));
-        };
-        for (std::size_t x = 0; x < width; ++x) { seed(x, 0); seed(x, height - 1); }
-        for (std::size_t y = 0; y < height; ++y) { seed(0, y); seed(width - 1, y); }
-        for (std::size_t next = 0; next < queue.size(); ++next) {
-            const std::size_t x = queue[next] % width, y = queue[next] / width;
-            if (x > 0) seed(x - 1, y);
-            if (x + 1 < width) seed(x + 1, y);
-            if (y > 0) seed(x, y - 1);
-            if (y + 1 < height) seed(x, y + 1);
-        }
+        known = std::make_shared<const sgl::WindowShape>(width, height, alpha, coverage_shapes[index].get());
     } catch (const std::bad_alloc&) { return; }
     for (std::size_t y = 0; y < height; ++y) {
         auto* row = shape->image.pixels.data() + (area.top + y) * shape->image.pitch + static_cast<std::size_t>(area.left) * 4;
         for (std::size_t x = 0; x < width; ++x) {
-            const std::uint32_t value = outside[y * width + x] ? 0u : 0xffffffffu;
+            const std::uint32_t value = known->outside(x, y) ? 0u : 0xffffffffu;
             std::memcpy(row + x * 4, &value, sizeof(value));
         }
     }
     surface_renderer.upload_region(window_shape, shape->image, area);
+    // Draws are compared in the coordinates of the window's rectangle, so a clipped one keeps no shape.
+    coverage_shapes[index] = EqualRect(&area, &coverage_windows[index]) ? std::move(known) : nullptr;
 }
 
 static void refresh_coverage_windows() {
@@ -1533,6 +1522,8 @@ static void refresh_coverage_windows() {
     if (!coverage) count = 0;
     std::array<Coverage, sgl::max_present_windows> states{};
     std::array<bool, sgl::max_present_windows> stale{};
+    std::array<std::shared_ptr<const sgl::WindowShape>, sgl::max_present_windows> shapes{};
+    std::array<bool, sgl::max_present_windows> cleared{};
     for (std::size_t index = 0; index < count; ++index) {
         bool known = false;
         for (std::size_t old = 0; old < coverage_window_count && !known; ++old) {
@@ -1540,6 +1531,7 @@ static void refresh_coverage_windows() {
             if (known) {
                 states[index] = coverage_states[old];
                 stale[index] = coverage_shape_stale[old];
+                shapes[index] = coverage_shapes[old];
             }
         }
         if (known) continue;
@@ -1552,10 +1544,20 @@ static void refresh_coverage_windows() {
             std::memset(coverage->image.pixels.data() + static_cast<std::size_t>(row) * coverage->image.pitch +
                 static_cast<std::size_t>(area.left) * 4, 0, static_cast<std::size_t>(area.right - area.left) * 4);
         surface_renderer.upload_region(window_coverage, coverage->image, area);
+        cleared[index] = true;
+    }
+    // A window under a new one lost its coverage there: repeat all its draws until its shape is worked out again.
+    for (std::size_t added = 0; added < count; ++added) {
+        if (!cleared[added]) continue;
+        for (std::size_t index = 0; index < count; ++index) {
+            RECT shared = windows[index];
+            if (index != added && intersect_with(shared, windows[added])) shapes[index] = nullptr;
+        }
     }
     coverage_windows = windows;
     coverage_states = states;
     coverage_shape_stale = stale;
+    coverage_shapes = std::move(shapes);
     coverage_window_count = count;
 }
 
@@ -1605,13 +1607,23 @@ static Texture* coverage_for_screen_draw(const sgl::Rect& destination) {
     return coverage_texture();
 }
 
-// Calls draw with each part of clip inside a coverage window.
-template <typename Draw> static void cover_windows(const RECT& clip, Draw&& draw) {
+// Calls draw with each part of clip inside a coverage window where the draw, which writes at most the pixels of target,
+// can change the window's shape.
+template <typename Draw> static void cover_windows(const RECT& clip, const sgl::Rect& target, Draw&& draw) {
     for (std::size_t index = 0; index < coverage_window_count; ++index) {
         RECT part = clip;
         if (!intersect_with(part, coverage_windows[index])) continue;
         if (coverage_states[index] == Coverage::Pending) coverage_states[index] = Coverage::Covered;
+        // A window found without drawing is enlarged whole and gets no shape.
+        if (coverage_states[index] == Coverage::Unknown) continue;
         const RECT& window = coverage_windows[index];
+        if (const auto& shape = coverage_shapes[index]) {
+            RECT written = part;
+            if (!intersect_with(written, {static_cast<LONG>(std::floor(target.left)), static_cast<LONG>(std::floor(target.top)),
+                static_cast<LONG>(std::ceil(target.right)), static_cast<LONG>(std::ceil(target.bottom))})) continue;
+            OffsetRect(&written, -window.left, -window.top);
+            if (!shape->reaches_outside(written)) continue;
+        }
         if (part.left < window.left + shape_edge_band || part.top < window.top + shape_edge_band ||
             part.right > window.right - shape_edge_band || part.bottom > window.bottom - shape_edge_band)
             coverage_shape_stale[index] = true;
@@ -2561,7 +2573,7 @@ static void fill_solid_rect(int x, int y, int width, int height, const RECT* onl
                 target_rect, region, std::nullopt, blend, &failure_stage, modulation,
                 sampling, line)))
                 sgl::unimplemented(failure_stage ? failure_stage : "sgl_FillSolidRect D3D11 fill");
-            if (coverage) cover_windows(region, [&](const RECT& part) {
+            if (coverage) cover_windows(region, target_rect, [&](const RECT& part) {
                 surface_renderer.draw(fill_source, *fill_source, window_coverage, coverage->image, {0, 0, 1, 1},
                     target_rect, part, std::nullopt, blend, nullptr, modulation, sampling, line);
             });
@@ -2959,7 +2971,7 @@ static void draw_bitmap(int sx, int sy, int dx, int dy, int width, int height, i
                 mapped_destination.left, mapped_destination.top, mapped_destination.right, mapped_destination.bottom);
             sgl::unimplemented(message);
         }
-        if (coverage) cover_windows(clip, [&](const RECT& part) {
+        if (coverage) cover_windows(clip, mapped_destination, [&](const RECT& part) {
             surface_renderer.draw(src.header.data(), src.image, window_coverage, coverage->image, src_rect,
                 mapped_destination, part, key, blend_mode, nullptr, modulation, sampling);
         });
@@ -3057,7 +3069,7 @@ extern "C" int __cdecl sgl_DrawBitmapRectWithAlphaMask(std::uint32_t mask_handle
                 mapped_target.left, mapped_target.top, mapped_target.right, mapped_target.bottom);
             sgl::unimplemented(message);
         }
-        if (coverage) cover_windows(clip, [&](const RECT& part) {
+        if (coverage) cover_windows(clip, mapped_target, [&](const RECT& part) {
             surface_renderer.draw_masked(render_source, src.image, mask_id, alpha.image, window_coverage,
                 coverage->image, source_rect, mapped_target, part, constant_color);
         });
@@ -3234,7 +3246,7 @@ static void blit_bitmap(int sx, int sy, int dx, int dy, int width, int height, s
             std::nullopt, sgl::BlendMode::Opaque, &failure_stage);
     // Copies between the screen surfaces only move what is already there.
     if (SUCCEEDED(result) && !source_is_screen) {
-        if (Texture* const coverage = coverage_for_screen_draw(target_rect)) cover_windows(bounds, [&](const RECT& part) {
+        if (Texture* const coverage = coverage_for_screen_draw(target_rect)) cover_windows(bounds, target_rect, [&](const RECT& part) {
             RECT copied{static_cast<LONG>(target_rect.left), static_cast<LONG>(target_rect.top),
                 static_cast<LONG>(target_rect.right), static_cast<LONG>(target_rect.bottom)};
             if (intersect_with(copied, part))
