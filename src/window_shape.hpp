@@ -21,7 +21,7 @@ public:
     WindowShape(std::size_t width, std::size_t height, Alpha&& alpha, const WindowShape* previous = nullptr)
         : width_(width), height_(height), sums_((width + 1) * (height + 1), 0) {
         std::vector<std::uint8_t> outside(width * height, 0);
-        std::vector<std::uint32_t> queue;
+        auto& queue = outside_pixels_;
         const bool narrow = previous && previous->width_ == width && previous->height_ == height;
         const auto seed = [&](std::size_t x, std::size_t y) {
             const std::size_t at = y * width + x;
@@ -49,6 +49,14 @@ public:
         }
     }
 
+    // Whether a new shape narrowed by this one would equal it, without working it out: a narrowed shape holds no other
+    // pixels outside, and as long as all of these stay less than opaque, each is still reached through the others.
+    template <typename Alpha>
+    bool still_holds(std::size_t width, std::size_t height, Alpha&& alpha) const {
+        return width == width_ && height == height_ && std::none_of(outside_pixels_.begin(), outside_pixels_.end(),
+            [&](std::uint32_t at) { return alpha(at % width, at / width) >= opaque_alpha; });
+    }
+
     bool outside(std::size_t x, std::size_t y) const noexcept { return count(x, y, x + 1, y + 1) != 0; }
 
     // Whether a rectangle in window coordinates holds a pixel outside the window. Only draws there can change the shape.
@@ -68,6 +76,7 @@ private:
     }
 
     std::size_t width_, height_;
+    std::vector<std::uint32_t> outside_pixels_;
     // Summed-area table of the pixels outside, so that a rectangle is looked up in constant time.
     std::vector<std::uint32_t> sums_;
 };

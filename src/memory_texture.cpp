@@ -1494,6 +1494,14 @@ static void update_window_shape(std::size_t index) {
     const auto alpha = [&](std::size_t x, std::size_t y) {
         return coverage->image.pixels[(area.top + y) * coverage->image.pitch + (area.left + x) * 4 + 3];
     };
+    // Windows that redraw their edge every frame (the ship list) mostly keep their shape, and the shape texture then
+    // holds it already, unless another window shares pixels with this one.
+    if (coverage_shapes[index] && coverage_shapes[index]->still_holds(width, height, alpha)) {
+        bool shared = false;
+        for (std::size_t other = 0; other < coverage_window_count && !shared; ++other)
+            shared = other != index && intersects(coverage_windows[other], area);
+        if (!shared) return;
+    }
     std::shared_ptr<const sgl::WindowShape> known;
     try {
         known = std::make_shared<const sgl::WindowShape>(width, height, alpha, coverage_shapes[index].get());

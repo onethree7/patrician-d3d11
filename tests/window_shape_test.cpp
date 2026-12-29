@@ -1,5 +1,6 @@
 #include "window_shape.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -61,6 +62,32 @@ int main() {
 
     const auto empty = Coverage(0, 0, 0).shape();
     check(!empty.reaches_outside({0, 0, 10, 10}), "an empty window has no pixels");
+
+    // still_holds says exactly when a narrowed shape equals the previous one.
+    unsigned seed = 1412;
+    const auto pick = [&](unsigned limit) { seed = seed * 1103515245u + 12345u; return (seed >> 16) % limit; };
+    int kept = 0, changed = 0;
+    for (int round = 0; round < 2000; ++round) {
+        Coverage window(24, 18, 255);
+        for (int hole = 0; hole < 6; ++hole) {
+            const std::size_t left = pick(24), top = pick(18);
+            window.fill(left, top, std::min<std::size_t>(24, left + 1 + pick(8)), std::min<std::size_t>(18, top + 1 + pick(8)), 0);
+        }
+        const auto before = window.shape();
+        for (int draw = 0; draw < 2; ++draw)
+            window.fill(pick(24), pick(18), 1 + pick(24), 1 + pick(18), static_cast<std::uint8_t>(pick(2) ? 255 : 195));
+        const auto after = window.shape(&before);
+        bool equal = true;
+        for (std::size_t y = 0; y < 18; ++y)
+            for (std::size_t x = 0; x < 24; ++x) equal = equal && before.outside(x, y) == after.outside(x, y);
+        ++(equal ? kept : changed);
+        if (before.still_holds(24, 18, [&](std::size_t x, std::size_t y) { return window.alpha[y * 24 + x]; }) != equal) {
+            check(false, "still_holds agrees with a new shape");
+            break;
+        }
+    }
+    check(kept > 100 && changed > 100, "both outcomes were tested");
+    check(!first.still_holds(39, 30, [](std::size_t, std::size_t) { return std::uint8_t{0}; }), "another size does not hold");
     if (!failures) std::printf("window_shape: ok\n");
     return failures ? 1 : 0;
 }
